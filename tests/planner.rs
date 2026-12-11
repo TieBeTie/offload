@@ -26,13 +26,19 @@ fn plan(p: &mut Planner, now: f64, headroom: isize) -> Plan {
     p.plan(now, &[headroom])
 }
 
-/// Rule 5: the first unit of a model is resident from the start, until its gaps are enough to judge.
+/// Rule 5: the first unit of a model, once the model is in use, is resident until its gaps are enough to judge. A
+/// model never used (a recognizer not chosen) does not load for being first.
 #[test]
-fn a_cold_first_unit_loads_at_once_and_a_later_one_waits_for_a_reason() {
-    let mut p = Planner::new(cfg(), vec![unit(true), unit(false)]).unwrap();
-    let out = plan(&mut p, 0.0, BIG);
-    assert_eq!(out.load, vec![0]);
-    assert_eq!(out.wake_at, None);
+fn a_first_unit_stays_resident_from_its_first_use_while_cold_and_an_unused_one_never_loads() {
+    let mut p = Planner::new(cfg(), vec![unit(true), unit(true)]).unwrap();
+    assert!(plan(&mut p, 0.0, BIG).load.is_empty(), "never used: nothing");
+    p.want(0.0, 0, 0);
+    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0], "used: loads, the other still not");
+    let mut q = Planner::new(PlanCfg { rent_s_per_gib: vec![1e9], ..cfg() }, vec![unit(true)]).unwrap();
+    q.want(0.0, 0, 0);
+    q.plan(0.0, &[BIG]);
+    q.loaded(0, 2.0);
+    assert!(q.plan(100.0, &[BIG]).unload.is_empty(), "cold: stays whatever its rent");
 }
 
 /// A unit that is asked for loads whatever it costs, evicting what the policy picks.
@@ -128,10 +134,12 @@ fn a_busy_unit_never_leaves() {
     assert!(plan(&mut p, 50.0, -1).unload.is_empty());
 }
 
-/// Bytes being loaded are not free: two cold units of 100 with 150 of room, the second waits.
+/// Bytes being loaded are not free: two units of 100 known to be used now, with 150 of room, the second waits.
 #[test]
 fn loads_in_flight_hold_their_bytes() {
-    let mut p = Planner::new(cfg(), vec![unit(true), unit(true)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit(false), unit(false)]).unwrap();
+    p.next(0.0, 0, 0.0);
+    p.next(0.0, 1, 0.0);
     assert_eq!(plan(&mut p, 0.0, 150).load, vec![0]);
 }
 
@@ -186,7 +194,8 @@ fn a_pool_with_no_headroom_given_decides_nothing() {
 #[test]
 fn a_unit_switched_off_leaves_and_is_not_preloaded_until_it_is_wanted() {
     let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
-    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0], "cold first: resident");
+    p.want(0.0, 0, 0);
+    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0], "used, cold first: resident");
     p.loaded(0, 1.0);
     p.off(0);
     assert_eq!(plan(&mut p, 1.0, BIG).unload, vec![0], "off: leaves with room to spare");
@@ -240,6 +249,7 @@ fn a_unit_that_never_pays_its_rent_loads_only_when_asked_for() {
 #[test]
 fn a_cold_first_unit_pays_no_rent() {
     let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![100.0], ..cfg() }, vec![UnitCfg { bytes: GIB, first: true, pool: 0 }]).unwrap();
+    p.want(0.0, 0, 0);
     assert_eq!(p.plan(0.0, &[BIG]).load, vec![0]);
     p.loaded(0, 2.0);
     assert!(p.plan(1.0, &[BIG]).unload.is_empty());

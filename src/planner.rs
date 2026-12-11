@@ -8,7 +8,8 @@
 //!    it would hold (`policy::price`). The chance is the larger of its own pauses' and of every signal's (start of
 //!    speech, end of token) that is still open: the delays from a signal to the unit's next use are gaps of their own.
 //! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`).
-//! 5. Cold start: the first unit of a model counts as certain (P = 1) until its gaps are warm.
+//! 5. Cold start: the first unit of a model counts as certain (P = 1) from the model's first use until its gaps are
+//!    warm.
 
 use crate::chance::{Gaps, GapsCfg};
 use crate::policy::{evict, loss, price, View};
@@ -219,10 +220,11 @@ impl Planner {
         self.units.len()
     }
 
-    /// The first unit of a model before its gaps are warm (rule 5).
+    /// The first unit of a model in use (used at least once) before its gaps are warm (rule 5). A model never used,
+    /// a recognizer not chosen, is not cold: it is not loaded for being first.
     fn cold(&self, i: usize) -> bool {
         let u = &self.units[i];
-        u.cfg.first && !u.gaps.warm()
+        u.cfg.first && u.last.is_some() && !u.gaps.warm()
     }
 
     /// The rent of the unit's bytes in its pool, s of expected wait.
