@@ -245,8 +245,8 @@ impl Planner {
     pub fn plan(&mut self, now: f64, headroom: &[isize]) -> Plan {
         let mut out = Plan::default();
         let pools = self.units.iter().map(|u| u.cfg.pool + 1).max().unwrap_or(0).min(headroom.len());
-        for pool in 0..pools {
-            self.plan_pool(now, pool, headroom[pool], &mut out);
+        for (pool, &room) in headroom.iter().enumerate().take(pools) {
+            self.plan_pool(now, pool, room, &mut out);
         }
         out.wake_at = (0..pools).filter_map(|pool| self.wake_at(now, pool, headroom[pool])).reduce(f64::min);
         out
