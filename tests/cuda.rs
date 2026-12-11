@@ -37,7 +37,7 @@ fn cuda(sizes: &[usize]) -> Arc<Cuda> {
 }
 
 fn units(c: &Cuda) -> Vec<UnitCfg> {
-    c.sizes().into_iter().map(|bytes| UnitCfg { bytes, first: false }).collect()
+    c.sizes().into_iter().map(|bytes| UnitCfg { bytes, first: false, pool: 0 }).collect()
 }
 
 /// The copy runs on its own stream and the compute stream reads the unit right after `wait`, without a synchronize
@@ -66,10 +66,10 @@ fn an_unloaded_unit_gives_its_memory_back() {
     let c = cuda(&[256 * MB]);
     c.load(0).unwrap();
     c.copy().synchronize().unwrap();
-    let loaded = c.headroom();
+    let loaded = c.headroom(0);
     c.unload(0);
     c.copy().synchronize().unwrap();
-    let freed = c.headroom() - loaded;
+    let freed = c.headroom(0) - loaded;
     assert!(freed >= (250 * MB) as isize, "freed {} MB", freed / MB as isize);
     assert!(c.with(0, |_| ()).is_none());
 }
@@ -78,7 +78,7 @@ fn an_unloaded_unit_gives_its_memory_back() {
 fn the_headroom_is_the_free_memory_above_the_reserve() {
     let c = cuda(&[MB]);
     let (free, total) = c.memory().unwrap();
-    let h = c.headroom();
+    let h = c.headroom(0);
     let expected = free as isize - (total as f64 * 0.05) as isize;
     assert!((h - expected).abs() < (64 * MB) as isize, "headroom {h}, expected about {expected}");
 }

@@ -115,7 +115,8 @@ impl Backend for Cuda {
         self.compute.wait(copied).map_err(es)
     }
 
-    fn headroom(&self) -> isize {
+    /// One pool, the card.
+    fn headroom(&self, _pool: usize) -> isize {
         match self.ctx.mem_get_info() {
             Ok((free, total)) => free as isize - (total as f64 * self.cfg.reserve_fraction) as isize,
             Err(_) => 0,

@@ -51,11 +51,13 @@ impl PlanCfg {
     }
 }
 
-/// A unit: its size, and whether it is the first of its model (kept resident while cold).
+/// A unit: its size, whether it is the first of its model (kept resident while cold), and the pool of memory it
+/// lives in (RAM, a card): each pool has its own headroom, and a unit leaves only for its own pool.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnitCfg {
     pub bytes: usize,
     pub first: bool,
+    pub pool: usize,
 }
 
 /// What to do now, and when to look again (absolute time, None: only on an event).
@@ -84,6 +86,8 @@ struct Unit {
     loading: bool,
     busy: bool,
     wanted: bool,
+    /// switched off (F9): leaves once not in use, never preloaded, until it is wanted again
+    off: bool,
 }
 
 pub struct Planner {
@@ -107,6 +111,7 @@ impl Planner {
                 loading: false,
                 busy: false,
                 wanted: false,
+                off: false,
             })
             .collect();
         Ok(Self { cfg, units })
@@ -135,6 +140,13 @@ impl Planner {
         self.used(now, unit, batch);
         let u = &mut self.units[unit];
         u.wanted = !u.loaded;
+        u.off = false;
+    }
+
+    /// Switched off: the unit leaves as soon as it is not in use and is not preloaded until it is wanted again.
+    pub fn off(&mut self, unit: usize) {
+        let u = &mut self.units[unit];
+        (u.off, u.wanted, u.next_at) = (true, false, None);
     }
 
     /// A signal with no order of its own (start of speech). One still open, that no use followed, is a miss.
@@ -228,12 +240,34 @@ impl Planner {
             .collect()
     }
 
-    /// The decisions at `now` with `headroom` bytes above the reserve (negative: memory is short).
-    pub fn plan(&mut self, now: f64, headroom: isize) -> Plan {
-        let spare = self.cfg.spare;
+    /// The decisions at `now` with `headroom[pool]` bytes above each pool's reserve (negative: memory is short). A
+    /// pool with no headroom given is not decided on.
+    pub fn plan(&mut self, now: f64, headroom: &[isize]) -> Plan {
         let mut out = Plan::default();
+        let pools = self.units.iter().map(|u| u.cfg.pool + 1).max().unwrap_or(0).min(headroom.len());
+        for pool in 0..pools {
+            self.plan_pool(now, pool, headroom[pool], &mut out);
+        }
+        out.wake_at = (0..pools).filter_map(|pool| self.wake_at(now, pool, headroom[pool])).reduce(f64::min);
+        out
+    }
+
+    /// The views of one pool: a unit of another pool is neither loaded nor a candidate here.
+    fn pool_views(&self, now: f64, pool: usize) -> Vec<View> {
         let mut views = self.views(now);
-        let in_flight: isize = self.units.iter().filter(|u| u.loading).map(|u| u.cfg.bytes as isize).sum();
+        for (v, u) in views.iter_mut().zip(&self.units) {
+            if u.cfg.pool != pool {
+                (v.loaded, v.busy) = (false, true);
+            }
+        }
+        views
+    }
+
+    fn plan_pool(&mut self, now: f64, pool: usize, headroom: isize, out: &mut Plan) {
+        let spare = self.cfg.spare;
+        let mut views = self.pool_views(now, pool);
+        let mine = |u: &Unit| u.cfg.pool == pool;
+        let in_flight: isize = self.units.iter().filter(|u| mine(u) && u.loading).map(|u| u.cfg.bytes as isize).sum();
         let mut room = headroom.saturating_sub(in_flight);
 
         let free = |victims: Vec<usize>, units: &mut Vec<Unit>, views: &mut Vec<View>, room: &mut isize, out: &mut Plan| {
@@ -251,31 +285,34 @@ impl Planner {
             out.load.push(i);
         };
 
+        // a unit switched off leaves once it is not in use
+        let off: Vec<usize> = (0..self.units.len()).filter(|&i| mine(&self.units[i]) && self.units[i].off && views[i].loaded && !views[i].busy).collect();
+        free(off, &mut self.units, &mut views, &mut room, out);
+
         // a unit asked for loads first, whatever it costs
         for i in 0..self.units.len() {
             let u = &self.units[i];
-            if u.wanted && !u.loaded && !u.loading {
+            if mine(u) && u.wanted && !u.loaded && !u.loading {
                 let short = u.cfg.bytes as isize - room;
                 if short > 0 {
                     if let Some(victims) = evict(&views, short as usize, spare) {
-                        free(victims, &mut self.units, &mut views, &mut room, &mut out);
+                        free(victims, &mut self.units, &mut views, &mut room, out);
                     }
                 }
-                start(i, &mut self.units, &mut views, &mut room, &mut out);
+                start(i, &mut self.units, &mut views, &mut room, out);
             }
         }
 
         // memory short: give back the lowest loss per byte
         if room < 0 {
-            if let Some(victims) = evict(&views, (-room) as usize, spare).or_else(|| {
-                Some((0..views.len()).filter(|&i| views[i].loaded && !views[i].busy).collect())
-            }) {
-                free(victims, &mut self.units, &mut views, &mut room, &mut out);
-            }
+            let victims = evict(&views, (-room) as usize, spare)
+                .unwrap_or_else(|| (0..views.len()).filter(|&i| views[i].loaded && !views[i].busy).collect());
+            free(victims, &mut self.units, &mut views, &mut room, out);
         }
 
         // the rest: the most valuable first, when it beats the price of its memory
-        let mut candidates: Vec<usize> = (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy).collect();
+        let mut candidates: Vec<usize> =
+            (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy && !self.units[i].off).collect();
         candidates.sort_by(|&a, &b| loss(&views[b], spare).total_cmp(&loss(&views[a], spare)));
         for i in candidates {
             let gain = loss(&views[i], spare);
@@ -287,21 +324,21 @@ impl Planner {
                 let short = views[i].bytes as isize - room;
                 if short > 0 {
                     if let Some(victims) = evict(&views, short as usize, spare) {
-                        free(victims, &mut self.units, &mut views, &mut room, &mut out);
+                        free(victims, &mut self.units, &mut views, &mut room, out);
                     }
                 }
-                start(i, &mut self.units, &mut views, &mut room, &mut out);
+                start(i, &mut self.units, &mut views, &mut room, out);
             }
         }
-
-        out.wake_at = self.wake_at(now, &views, room);
-        out
     }
 
     /// The first moment after `now` a unit not in memory becomes worth loading: a known use's start, or the pause at
     /// which its chance first beats the price of its memory now.
-    fn wake_at(&self, now: f64, views: &[View], room: isize) -> Option<f64> {
+    fn wake_at(&self, now: f64, pool: usize, headroom: isize) -> Option<f64> {
         let spare = self.cfg.spare;
+        let views = &self.pool_views(now, pool);
+        let in_flight: isize = self.units.iter().filter(|u| u.cfg.pool == pool && u.loading).map(|u| u.cfg.bytes as isize).sum();
+        let room = headroom.saturating_sub(in_flight);
         let mut wake: Option<f64> = None;
         let mut at = |t: f64| {
             if t > now && t.is_finite() {
@@ -309,7 +346,7 @@ impl Planner {
             }
         };
         for (i, u) in self.units.iter().enumerate() {
-            if u.loaded || u.loading {
+            if u.cfg.pool != pool || u.loaded || u.loading || u.off {
                 continue;
             }
             let load = views[i].load_s;

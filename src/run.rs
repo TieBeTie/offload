@@ -30,16 +30,18 @@ pub trait Backend: Send + Sync + 'static {
     fn ready(&self, _unit: usize) -> Result<(), String> {
         Ok(())
     }
-    /// Bytes above the reserve now (negative: memory is short).
-    fn headroom(&self) -> isize;
+    /// Bytes above the reserve of `pool` now (negative: memory is short).
+    fn headroom(&self, pool: usize) -> isize;
 }
 
 /// A signal for the planner. `Signal`: an event with no order of its own (start of speech, end of a token), the
-/// planner learns which units follow it. `Next`: the graph's order, `unit` is used `in_s` from now.
+/// planner learns which units follow it. `Next`: the graph's order, `unit` is used `in_s` from now. `Off`: the unit
+/// is switched off (F9), it leaves once not in use and is not preloaded until the next `wait`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Signal(u32),
     Next { unit: usize, in_s: f64 },
+    Off { unit: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +112,7 @@ struct Shared {
     rounds: AtomicU64,
     scheduler: OnceLock<Thread>,
     ring: usize,
+    pools: usize,
 }
 
 impl Shared {
@@ -147,6 +150,7 @@ impl std::fmt::Debug for Shared {
 impl Offload {
     pub fn start<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>) -> Result<Self, String> {
         cfg.validate()?;
+        let pools = units.iter().map(|u| u.pool + 1).max().unwrap_or(0);
         let planner = Planner::new(cfg.plan, units)?;
         let shared = Arc::new(Shared {
             slots: (0..planner.units()).map(|_| Slot::default()).collect(),
@@ -157,6 +161,7 @@ impl Offload {
             rounds: AtomicU64::new(0),
             scheduler: OnceLock::new(),
             ring: cfg.ring,
+            pools,
         });
         let (jobs, job_rx) = channel::<usize>();
         let (done, done_rx) = channel::<(usize, Result<(), String>, f64)>();
@@ -306,7 +311,8 @@ fn schedule(
                 match msg {
                     Msg::Event(Event::Signal(kind), t) => planner.signal(secs(t), kind),
                     Msg::Event(Event::Next { unit, in_s }, t) if unit < planner.units() => planner.next(secs(t), unit, in_s),
-                    Msg::Event(Event::Next { .. }, _) => {}
+                    Msg::Event(Event::Off { unit }, _) if unit < planner.units() => planner.off(unit),
+                    Msg::Event(Event::Next { .. } | Event::Off { .. }, _) => {}
                     Msg::Want { unit, batch, at } => planner.want(secs(at), unit, batch),
                 }
             }
@@ -334,7 +340,8 @@ fn schedule(
             for (u, slot) in shared.slots.iter().enumerate() {
                 planner.set_busy(u, slot.busy.load(SeqCst) > 0);
             }
-            let plan = planner.plan(secs(now), shared.backend.headroom());
+            let headroom: Vec<isize> = (0..shared.pools).map(|p| shared.backend.headroom(p)).collect();
+            let plan = planner.plan(secs(now), &headroom);
             for u in plan.unload {
                 let slot = &shared.slots[u];
                 let evicting = slot.state.compare_exchange(READY, EVICTING, SeqCst, SeqCst).is_ok();

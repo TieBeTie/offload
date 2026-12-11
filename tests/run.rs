@@ -45,7 +45,7 @@ impl Backend for Fake {
         self.readies.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn headroom(&self) -> isize {
+    fn headroom(&self, _pool: usize) -> isize {
         self.room.load(Ordering::SeqCst)
     }
 }
@@ -67,7 +67,7 @@ fn cfg() -> RunCfg {
 }
 
 fn units(n: usize) -> Vec<UnitCfg> {
-    (0..n).map(|_| UnitCfg { bytes: BYTES, first: false }).collect()
+    (0..n).map(|_| UnitCfg { bytes: BYTES, first: false, pool: 0 }).collect()
 }
 
 #[test]
@@ -173,4 +173,19 @@ fn a_config_out_of_its_range_is_refused() {
     assert!(Offload::start(RunCfg { ring: 0, ..cfg() }, units(1), fake.clone()).is_err());
     assert!(Offload::start(RunCfg { loaders: 0, ..cfg() }, units(1), fake.clone()).is_err());
     assert!(Offload::start(RunCfg { poll_s: 0.0, ..cfg() }, units(1), fake).is_err());
+}
+
+/// F9 off: `Event::Off` unloads a unit once it is not in use; the next `wait` loads it again.
+#[test]
+fn a_unit_switched_off_leaves_and_the_next_wait_brings_it_back() {
+    let fake = Fake::new(1, 1 << 30);
+    let off = Offload::start(cfg(), units(1), fake.clone()).unwrap();
+    let mut n = off.notifier();
+    drop(n.wait(0, 0).unwrap());
+    n.notify(Event::Off { unit: 0 });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!off.resident(0));
+    drop(n.wait(0, 1).unwrap());
+    assert!(off.resident(0));
+    assert_eq!(fake.loads(), vec![0, 0]);
 }

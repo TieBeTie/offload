@@ -18,11 +18,11 @@ fn cfg() -> PlanCfg {
 }
 
 fn unit(first: bool) -> UnitCfg {
-    UnitCfg { bytes: 100, first }
+    UnitCfg { bytes: 100, first, pool: 0 }
 }
 
 fn plan(p: &mut Planner, now: f64, headroom: isize) -> Plan {
-    p.plan(now, headroom)
+    p.plan(now, &[headroom])
 }
 
 /// Rule 5: the first unit of a model is resident from the start, until its gaps are enough to judge.
@@ -153,4 +153,45 @@ fn a_config_out_of_its_range_is_refused() {
     assert!(Planner::new(PlanCfg { spare: 0.5, ..cfg() }, vec![]).is_err());
     assert!(Planner::new(PlanCfg { default_load_s: -1.0, ..cfg() }, vec![]).is_err());
     assert!(Planner::new(PlanCfg { load_window: 0, ..cfg() }, vec![]).is_err());
+}
+
+/// Two pools (RAM and the card): memory short on the card never evicts a unit from RAM, and the price of a unit is
+/// the price in its own pool.
+#[test]
+fn each_pool_has_its_own_headroom_and_evicts_only_its_own_units() {
+    let ram = UnitCfg { bytes: 100, first: false, pool: 0 };
+    let card = UnitCfg { bytes: 100, first: false, pool: 1 };
+    let mut p = Planner::new(cfg(), vec![ram, card]).unwrap();
+    for u in [0, 1] {
+        p.want(0.0, u, 0);
+    }
+    assert_eq!(p.plan(0.0, &[BIG, BIG]).load, vec![0, 1]);
+    p.loaded(0, 1.0);
+    p.loaded(1, 1.0);
+    assert_eq!(p.plan(10.0, &[BIG, -1]).unload, vec![1], "short on the card: the card's unit leaves, not RAM's");
+    assert_eq!(p.plan(10.0, &[-1, BIG]).unload, vec![0]);
+}
+
+#[test]
+fn a_pool_with_no_headroom_given_decides_nothing() {
+    let card = UnitCfg { bytes: 100, first: false, pool: 1 };
+    assert!(Planner::new(cfg(), vec![card]).is_ok());
+    let mut p = Planner::new(cfg(), vec![card]).unwrap();
+    p.want(0.0, 0, 0);
+    assert!(p.plan(0.0, &[BIG]).load.is_empty(), "pool 1 has no headroom given: nothing is decided for it");
+}
+
+/// A unit switched off (F9) leaves as soon as it is not in use, is never preloaded, and a use switches it on again.
+#[test]
+fn a_unit_switched_off_leaves_and_is_not_preloaded_until_it_is_wanted() {
+    let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0], "cold first: resident");
+    p.loaded(0, 1.0);
+    p.off(0);
+    assert_eq!(plan(&mut p, 1.0, BIG).unload, vec![0], "off: leaves with room to spare");
+    p.next(1.0, 0, 0.0);
+    p.signal(1.0, 3);
+    assert!(plan(&mut p, 2.0, BIG).load.is_empty(), "off: no preload, cold or known");
+    p.want(3.0, 0, 1);
+    assert_eq!(plan(&mut p, 3.0, BIG).load, vec![0]);
 }
