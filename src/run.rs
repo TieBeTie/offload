@@ -298,7 +298,8 @@ fn schedule(
     let mut rings: Vec<Consumer<Msg>> = Vec::new();
     let mut wake_at: Option<f64> = None;
     let mut next_poll = Instant::now();
-    let mut active = Instant::now();
+    // no activity yet: nothing to spin for at the start
+    let mut active = Instant::now().checked_sub(spin).unwrap_or_else(Instant::now);
     while !shared.stop.load(SeqCst) {
         shared.rounds.fetch_add(1, SeqCst);
         if shared.has_fresh.swap(false, SeqCst) {

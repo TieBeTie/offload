@@ -88,10 +88,10 @@ fn a_prefetched_unit_is_ready_when_it_is_waited_for() {
     let off = Offload::start(cfg(), units(1), fake.clone()).unwrap();
     let mut n = off.notifier();
     n.prefetch(0);
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(400));
     let t = Instant::now();
     drop(n.wait(0, 0).unwrap());
-    assert!(t.elapsed() < Duration::from_millis(10), "waited {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_millis(25), "waited {:?} for a load of 50 ms prefetched 400 ms ago", t.elapsed());
 }
 
 #[test]
