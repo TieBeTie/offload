@@ -156,6 +156,12 @@ impl Planner {
         (u.off, u.wanted, u.next_at) = (true, false, None);
     }
 
+    /// Switched on and asked for now (F9 on): loads before any use.
+    pub fn on(&mut self, now: f64, unit: usize) {
+        let u = &mut self.units[unit];
+        (u.off, u.next_at) = (false, Some(now));
+    }
+
     /// A signal with no order of its own (start of speech). One still open, that no use followed, is a miss.
     pub fn signal(&mut self, now: f64, kind: u32) {
         let gaps = self.cfg.gaps;

@@ -36,12 +36,14 @@ pub trait Backend: Send + Sync + 'static {
 
 /// A signal for the planner. `Signal`: an event with no order of its own (start of speech, end of a token), the
 /// planner learns which units follow it. `Next`: the graph's order, `unit` is used `in_s` from now. `Off`: the unit
-/// is switched off (F9), it leaves once not in use and is not preloaded until the next `wait`.
+/// is switched off (F9), it leaves once not in use and is not preloaded until the next `wait` or `On`. `On`: switched
+/// on and needed now (F9 on), it loads before any use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     Signal(u32),
     Next { unit: usize, in_s: f64 },
     Off { unit: usize },
+    On { unit: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,9 +232,9 @@ impl Notifier {
         self.push(Msg::Event(event, Instant::now()));
     }
 
-    /// The unit is needed now: load it if it is not in memory.
+    /// The unit is needed now: load it if it is not in memory, switched off or not.
     pub fn prefetch(&mut self, unit: usize) {
-        self.notify(Event::Next { unit, in_s: 0.0 });
+        self.notify(Event::On { unit });
     }
 
     /// A use of `unit` by `batch`: returns once it is in memory, and it stays there while the guard lives.
@@ -313,7 +315,8 @@ fn schedule(
                     Msg::Event(Event::Signal(kind), t) => planner.signal(secs(t), kind),
                     Msg::Event(Event::Next { unit, in_s }, t) if unit < planner.units() => planner.next(secs(t), unit, in_s),
                     Msg::Event(Event::Off { unit }, _) if unit < planner.units() => planner.off(unit),
-                    Msg::Event(Event::Next { .. } | Event::Off { .. }, _) => {}
+                    Msg::Event(Event::On { unit }, t) if unit < planner.units() => planner.on(secs(t), unit),
+                    Msg::Event(Event::Next { .. } | Event::Off { .. } | Event::On { .. }, _) => {}
                     Msg::Want { unit, batch, at } => planner.want(secs(at), unit, batch),
                 }
             }

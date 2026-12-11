@@ -82,6 +82,27 @@ fn wait_loads_a_unit_on_demand_once_and_the_backend_fences_each_use() {
     assert_eq!(fake.readies.load(Ordering::SeqCst), 2);
 }
 
+/// F9 off, then F9 on: the prefetch of F9 switches the unit on again and loads it before any use.
+#[test]
+fn a_prefetch_after_off_loads_the_unit_again() {
+    let fake = Fake::new(10, 1 << 30);
+    let off = Offload::start(cfg(), units(1), fake.clone()).unwrap();
+    let mut n = off.notifier();
+    drop(n.wait(0, 0).unwrap());
+    n.notify(Event::Off { unit: 0 });
+    let t = Instant::now();
+    while off.resident(0) && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!off.resident(0), "off: left");
+    n.prefetch(0);
+    let t = Instant::now();
+    while !off.resident(0) && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(off.resident(0), "the prefetch after off did not load it");
+}
+
 #[test]
 fn a_prefetched_unit_is_ready_when_it_is_waited_for() {
     let fake = Fake::new(50, 1 << 30);

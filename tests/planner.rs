@@ -206,6 +206,20 @@ fn a_unit_switched_off_leaves_and_is_not_preloaded_until_it_is_wanted() {
     assert_eq!(plan(&mut p, 3.0, BIG).load, vec![0]);
 }
 
+/// A unit switched off is switched on by an explicit ask for it now (F9 on), without a use.
+#[test]
+fn a_unit_switched_off_is_switched_on_and_loaded_by_on() {
+    let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    p.want(0.0, 0, 0);
+    plan(&mut p, 0.0, BIG);
+    p.loaded(0, 1.0);
+    p.off(0);
+    assert_eq!(plan(&mut p, 1.0, BIG).unload, vec![0]);
+    p.unloaded(0);
+    p.on(2.0, 0);
+    assert_eq!(plan(&mut p, 2.0, BIG).load, vec![0], "on: loads now");
+}
+
 const GIB: usize = 1 << 30;
 
 fn regular(rent: f64, first: bool) -> Planner {
