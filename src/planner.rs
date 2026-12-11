@@ -1,0 +1,336 @@
+//! One rule for every unit of every model (a block, a graph, a whole session): events in, loads, unloads and the next
+//! wake out. The clock is the caller's, in seconds, so the planner is deterministic and tested by exact scenarios.
+//!
+//! 1. Each unit keeps its measured load time and a decaying history of the gaps between its uses (`chance`); a use
+//!    updates them, and `plan` gives the moment the unit is next worth loading, for the scheduler's timer.
+//! 2. A use known from the graph's order (`next`) loads just in time: load time · spare before it.
+//! 3. A root without such an order loads when P(used within its load time) · load time beats the price of the memory
+//!    it would hold (`policy::price`). The chance is the larger of its own pauses' and of every signal's (start of
+//!    speech, end of token) that is still open: the delays from a signal to the unit's next use are gaps of their own.
+//! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`).
+//! 5. Cold start: the first unit of a model counts as certain (P = 1) until its gaps are warm.
+
+use crate::chance::{Gaps, GapsCfg};
+use crate::policy::{evict, loss, price, View};
+use crate::stats::{Estimate, Series};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanCfg {
+    pub gaps: GapsCfg,
+    /// loads kept, and how they are estimated
+    pub load_window: usize,
+    pub load_estimate: Estimate,
+    /// the load time before any is measured, s
+    pub default_load_s: f64,
+    /// a known use is loaded load time · spare ahead (at least 1)
+    pub spare: f64,
+}
+
+impl PlanCfg {
+    pub fn validate(&self) -> Result<(), String> {
+        self.gaps.validate()?;
+        if self.load_window == 0 {
+            return Err("load_window must be at least 1".into());
+        }
+        match self.load_estimate {
+            Estimate::Quantile { q } if !(0.0..=1.0).contains(&q) => return Err(format!("load_estimate.q must be in [0, 1], got {q}")),
+            Estimate::Ewma { alpha } if !(alpha > 0.0 && alpha <= 1.0) => {
+                return Err(format!("load_estimate.alpha must be in (0, 1], got {alpha}"))
+            }
+            _ => {}
+        }
+        if !(self.default_load_s.is_finite() && self.default_load_s > 0.0) {
+            return Err(format!("default_load_s must be above 0, got {}", self.default_load_s));
+        }
+        if !(self.spare.is_finite() && self.spare >= 1.0) {
+            return Err(format!("spare must be at least 1, got {}", self.spare));
+        }
+        Ok(())
+    }
+}
+
+/// A unit: its size, and whether it is the first of its model (kept resident while cold).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnitCfg {
+    pub bytes: usize,
+    pub first: bool,
+}
+
+/// What to do now, and when to look again (absolute time, None: only on an event).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub load: Vec<usize>,
+    pub unload: Vec<usize>,
+    pub wake_at: Option<f64>,
+}
+
+struct Signal {
+    delays: Gaps,
+    /// the signal's time, while no use of the unit has followed it
+    open: Option<f64>,
+}
+
+struct Unit {
+    cfg: UnitCfg,
+    loads: Series,
+    gaps: Gaps,
+    /// the last use and its batch
+    last: Option<(f64, u64)>,
+    signals: HashMap<u32, Signal>,
+    next_at: Option<f64>,
+    loaded: bool,
+    loading: bool,
+    busy: bool,
+    wanted: bool,
+}
+
+pub struct Planner {
+    cfg: PlanCfg,
+    units: Vec<Unit>,
+}
+
+impl Planner {
+    pub fn new(cfg: PlanCfg, units: Vec<UnitCfg>) -> Result<Self, String> {
+        cfg.validate()?;
+        let units = units
+            .into_iter()
+            .map(|u| Unit {
+                cfg: u,
+                loads: Series::new(cfg.load_window, cfg.load_estimate),
+                gaps: Gaps::new(cfg.gaps),
+                last: None,
+                signals: HashMap::new(),
+                next_at: None,
+                loaded: false,
+                loading: false,
+                busy: false,
+                wanted: false,
+            })
+            .collect();
+        Ok(Self { cfg, units })
+    }
+
+    /// A use at `now` by batch `batch`: the pieces of one batch (a phrase, a pass of blocks) are one use, the gap runs
+    /// from the last use of a batch to the first of the next. It closes every open signal and the known next use.
+    pub fn used(&mut self, now: f64, unit: usize, batch: u64) {
+        let u = &mut self.units[unit];
+        if let Some((t, b)) = u.last {
+            if b != batch {
+                u.gaps.observe(now - t);
+            }
+        }
+        u.last = Some((now, batch));
+        for s in u.signals.values_mut() {
+            if let Some(t) = s.open.take() {
+                s.delays.observe(now - t);
+            }
+        }
+        u.next_at = None;
+    }
+
+    /// A use that needs the unit resident: it loads whatever it costs.
+    pub fn want(&mut self, now: f64, unit: usize, batch: u64) {
+        self.used(now, unit, batch);
+        let u = &mut self.units[unit];
+        u.wanted = !u.loaded;
+    }
+
+    /// A signal with no order of its own (start of speech). One still open, that no use followed, is a miss.
+    pub fn signal(&mut self, now: f64, kind: u32) {
+        let gaps = self.cfg.gaps;
+        for u in &mut self.units {
+            let s = u.signals.entry(kind).or_insert_with(|| Signal { delays: Gaps::new(gaps), open: None });
+            if s.open.is_some() {
+                s.delays.observe(f64::INFINITY);
+            }
+            s.open = Some(now);
+        }
+    }
+
+    /// The graph's order: `unit` is used `in_s` from `now`.
+    pub fn next(&mut self, now: f64, unit: usize, in_s: f64) {
+        if in_s.is_finite() {
+            self.units[unit].next_at = Some(now + in_s.max(0.0));
+        }
+    }
+
+    pub fn loaded(&mut self, unit: usize, took_s: f64) {
+        let u = &mut self.units[unit];
+        (u.loaded, u.loading, u.wanted) = (true, false, false);
+        u.loads.observe(took_s);
+    }
+
+    pub fn failed(&mut self, unit: usize) {
+        let u = &mut self.units[unit];
+        (u.loaded, u.loading, u.wanted) = (false, false, false);
+    }
+
+    pub fn unloaded(&mut self, unit: usize) {
+        self.units[unit].loaded = false;
+    }
+
+    /// An unload the plan asked for did not happen (the unit was taken for use meanwhile): it is still in memory.
+    pub fn kept(&mut self, unit: usize) {
+        self.units[unit].loaded = true;
+    }
+
+    /// In use by a consumer: never leaves.
+    pub fn set_busy(&mut self, unit: usize, busy: bool) {
+        self.units[unit].busy = busy;
+    }
+
+    pub fn load_s(&self, unit: usize) -> f64 {
+        self.units[unit].loads.estimate().unwrap_or(self.cfg.default_load_s)
+    }
+
+    pub fn gaps(&self, unit: usize) -> usize {
+        self.units[unit].gaps.len()
+    }
+
+    pub fn signal_gaps(&self, unit: usize, kind: u32) -> usize {
+        self.units[unit].signals.get(&kind).map_or(0, |s| s.delays.len())
+    }
+
+    pub fn is_loaded(&self, unit: usize) -> bool {
+        self.units[unit].loaded
+    }
+
+    pub fn units(&self) -> usize {
+        self.units.len()
+    }
+
+    /// P(used within its load time) at `now`.
+    fn chance(&self, now: f64, i: usize) -> f64 {
+        let u = &self.units[i];
+        if u.cfg.first && !u.gaps.warm() {
+            return 1.0;
+        }
+        let t = self.load_s(i);
+        let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
+        u.signals.values().filter_map(|s| s.open.map(|at| s.delays.within(now - at, t))).fold(own, f64::max)
+    }
+
+    fn views(&self, now: f64) -> Vec<View> {
+        (0..self.units.len())
+            .map(|i| {
+                let u = &self.units[i];
+                View {
+                    bytes: u.cfg.bytes,
+                    load_s: self.load_s(i),
+                    loaded: u.loaded,
+                    busy: u.busy || u.loading,
+                    next_s: u.next_at.map(|at| at - now),
+                    p: self.chance(now, i),
+                }
+            })
+            .collect()
+    }
+
+    /// The decisions at `now` with `headroom` bytes above the reserve (negative: memory is short).
+    pub fn plan(&mut self, now: f64, headroom: isize) -> Plan {
+        let spare = self.cfg.spare;
+        let mut out = Plan::default();
+        let mut views = self.views(now);
+        let in_flight: isize = self.units.iter().filter(|u| u.loading).map(|u| u.cfg.bytes as isize).sum();
+        let mut room = headroom.saturating_sub(in_flight);
+
+        let free = |victims: Vec<usize>, units: &mut Vec<Unit>, views: &mut Vec<View>, room: &mut isize, out: &mut Plan| {
+            for v in victims {
+                units[v].loaded = false;
+                views[v].loaded = false;
+                *room += units[v].cfg.bytes as isize;
+                out.unload.push(v);
+            }
+        };
+        let start = |i: usize, units: &mut Vec<Unit>, views: &mut Vec<View>, room: &mut isize, out: &mut Plan| {
+            units[i].loading = true;
+            views[i].busy = true;
+            *room -= units[i].cfg.bytes as isize;
+            out.load.push(i);
+        };
+
+        // a unit asked for loads first, whatever it costs
+        for i in 0..self.units.len() {
+            let u = &self.units[i];
+            if u.wanted && !u.loaded && !u.loading {
+                let short = u.cfg.bytes as isize - room;
+                if short > 0 {
+                    if let Some(victims) = evict(&views, short as usize, spare) {
+                        free(victims, &mut self.units, &mut views, &mut room, &mut out);
+                    }
+                }
+                start(i, &mut self.units, &mut views, &mut room, &mut out);
+            }
+        }
+
+        // memory short: give back the lowest loss per byte
+        if room < 0 {
+            if let Some(victims) = evict(&views, (-room) as usize, spare).or_else(|| {
+                Some((0..views.len()).filter(|&i| views[i].loaded && !views[i].busy).collect())
+            }) {
+                free(victims, &mut self.units, &mut views, &mut room, &mut out);
+            }
+        }
+
+        // the rest: the most valuable first, when it beats the price of its memory
+        let mut candidates: Vec<usize> = (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy).collect();
+        candidates.sort_by(|&a, &b| loss(&views[b], spare).total_cmp(&loss(&views[a], spare)));
+        for i in candidates {
+            let gain = loss(&views[i], spare);
+            if gain <= 0.0 {
+                continue;
+            }
+            let Some(cost) = price(&views, views[i].bytes, room, spare) else { continue };
+            if gain > cost {
+                let short = views[i].bytes as isize - room;
+                if short > 0 {
+                    if let Some(victims) = evict(&views, short as usize, spare) {
+                        free(victims, &mut self.units, &mut views, &mut room, &mut out);
+                    }
+                }
+                start(i, &mut self.units, &mut views, &mut room, &mut out);
+            }
+        }
+
+        out.wake_at = self.wake_at(now, &views, room);
+        out
+    }
+
+    /// The first moment after `now` a unit not in memory becomes worth loading: a known use's start, or the pause at
+    /// which its chance first beats the price of its memory now.
+    fn wake_at(&self, now: f64, views: &[View], room: isize) -> Option<f64> {
+        let spare = self.cfg.spare;
+        let mut wake: Option<f64> = None;
+        let mut at = |t: f64| {
+            if t > now && t.is_finite() {
+                wake = Some(wake.map_or(t, |w: f64| w.min(t)));
+            }
+        };
+        for (i, u) in self.units.iter().enumerate() {
+            if u.loaded || u.loading {
+                continue;
+            }
+            let load = views[i].load_s;
+            if let Some(next) = u.next_at {
+                at(next - load * spare);
+            }
+            let Some(cost) = price(views, u.cfg.bytes, room, spare) else { continue };
+            let p = cost / load;
+            if let Some((last, _)) = u.last {
+                if let Some(s) = u.gaps.first_above(now - last, load, p) {
+                    at(last + s);
+                }
+            }
+            for s in u.signals.values() {
+                if let Some(open) = s.open {
+                    if let Some(d) = s.delays.first_above(now - open, load, p) {
+                        at(open + d);
+                    }
+                }
+            }
+        }
+        wake
+    }
+}

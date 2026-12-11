@@ -1,0 +1,156 @@
+//! The planner: one rule for every unit of every model. Events in, loads, unloads and the next wake out; the clock
+//! is the caller's, so each scenario is exact.
+
+use offload::chance::GapsCfg;
+use offload::planner::{Plan, PlanCfg, Planner, UnitCfg};
+use offload::stats::Estimate;
+
+const BIG: isize = 1 << 40;
+
+fn cfg() -> PlanCfg {
+    PlanCfg {
+        gaps: GapsCfg { window: 16, half_life: f64::INFINITY, warm_after: 3 },
+        load_window: 8,
+        load_estimate: Estimate::Median,
+        default_load_s: 2.0,
+        spare: 1.5,
+    }
+}
+
+fn unit(first: bool) -> UnitCfg {
+    UnitCfg { bytes: 100, first }
+}
+
+fn plan(p: &mut Planner, now: f64, headroom: isize) -> Plan {
+    p.plan(now, headroom)
+}
+
+/// Rule 5: the first unit of a model is resident from the start, until its gaps are enough to judge.
+#[test]
+fn a_cold_first_unit_loads_at_once_and_a_later_one_waits_for_a_reason() {
+    let mut p = Planner::new(cfg(), vec![unit(true), unit(false)]).unwrap();
+    let out = plan(&mut p, 0.0, BIG);
+    assert_eq!(out.load, vec![0]);
+    assert_eq!(out.wake_at, None);
+}
+
+/// A unit that is asked for loads whatever it costs, evicting what the policy picks.
+#[test]
+fn a_wanted_unit_loads_even_without_room_and_the_cheapest_leaves_for_it() {
+    let mut p = Planner::new(cfg(), vec![unit(false), unit(false)]).unwrap();
+    p.want(0.0, 0, 1);
+    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0]);
+    p.loaded(0, 2.0);
+    p.want(1.0, 1, 2);
+    let out = plan(&mut p, 1.0, 50);
+    assert_eq!(out.unload, vec![0], "50 bytes of room for 100: unit 0, not wanted, leaves");
+    assert_eq!(out.load, vec![1]);
+}
+
+/// Rules 1 and 4: uses every 10 s, a load of 2 s. Right after a use no use is expected within 2 s, so under
+/// pressure the unit leaves; it is due again 8 s after its last use, when four uses in five came within 2 s.
+#[test]
+fn a_regular_unit_leaves_under_pressure_and_comes_back_just_before_its_next_use() {
+    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
+        p.want(t, 0, i as u64);
+        if i == 0 {
+            assert_eq!(plan(&mut p, t, BIG).load, vec![0]);
+            p.loaded(0, 2.0);
+        }
+    }
+    assert_eq!(plan(&mut p, 30.0, -1).unload, vec![0]);
+    let out = plan(&mut p, 30.0, 500);
+    assert!(out.load.is_empty());
+    assert_eq!(out.wake_at, Some(38.0));
+    assert_eq!(plan(&mut p, 38.0, 500).load, vec![0]);
+}
+
+/// The pieces of one batch are one use: only the pause between batches is a gap.
+#[test]
+fn uses_within_one_batch_are_one_use() {
+    let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    for t in [0.0, 0.1, 0.2, 10.0, 10.1, 20.0] {
+        p.want(t, 0, (t / 10.0) as u64);
+    }
+    assert_eq!(p.gaps(0), 2, "9.8 s and 9.9 s, not five pauses");
+}
+
+/// Rule 2: a known use, from the graph's order, is loaded its load time times the spare ahead of it.
+#[test]
+fn a_known_next_use_loads_just_in_time() {
+    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    p.next(0.0, 0, 5.0);
+    let out = plan(&mut p, 0.0, BIG);
+    assert!(out.load.is_empty());
+    assert_eq!(out.wake_at, Some(2.0), "5 - 2 x 1.5");
+    assert_eq!(plan(&mut p, 2.0, BIG).load, vec![0]);
+}
+
+/// Rule 3: a root with no order of its own. A signal (start of speech) that was followed by the unit's use 0.3 s
+/// later loads it the moment the signal comes, though the unit's own pauses expect nothing.
+#[test]
+fn a_signal_that_preceded_uses_loads_the_unit_when_it_comes() {
+    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0].into_iter().enumerate() {
+        p.signal(t, 7);
+        p.want(t + 0.3, 0, i as u64);
+        if i == 0 {
+            plan(&mut p, t + 0.3, BIG);
+            p.loaded(0, 1.0);
+        }
+    }
+    assert_eq!(plan(&mut p, 50.0, -1).unload, vec![0]);
+    assert!(plan(&mut p, 99.0, 500).load.is_empty(), "no signal: nothing expected");
+    p.signal(100.0, 7);
+    assert_eq!(plan(&mut p, 100.0, 500).load, vec![0]);
+}
+
+/// A signal that no use followed is a miss and lowers that signal's chance.
+#[test]
+fn a_signal_without_a_use_counts_as_a_miss() {
+    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    p.signal(0.0, 7);
+    p.want(0.3, 0, 0);
+    p.signal(10.0, 7);
+    p.signal(20.0, 7);
+    assert_eq!(p.signal_gaps(0, 7), 2, "one delay and one miss, the last signal still open");
+}
+
+#[test]
+fn a_busy_unit_never_leaves() {
+    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    p.want(0.0, 0, 0);
+    plan(&mut p, 0.0, BIG);
+    p.loaded(0, 1.0);
+    p.set_busy(0, true);
+    assert!(plan(&mut p, 50.0, -1).unload.is_empty());
+}
+
+/// Bytes being loaded are not free: two cold units of 100 with 150 of room, the second waits.
+#[test]
+fn loads_in_flight_hold_their_bytes() {
+    let mut p = Planner::new(cfg(), vec![unit(true), unit(true)]).unwrap();
+    assert_eq!(plan(&mut p, 0.0, 150).load, vec![0]);
+}
+
+/// The load time is measured: the median of the loads seen replaces the default.
+#[test]
+fn the_load_time_is_the_estimate_of_the_loads_measured() {
+    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    assert_eq!(p.load_s(0), 2.0);
+    for (took, t) in [(4.0, 0.0), (6.0, 10.0), (5.0, 20.0)] {
+        p.want(t, 0, t as u64);
+        plan(&mut p, t, BIG);
+        p.loaded(0, took);
+        p.unloaded(0);
+    }
+    assert_eq!(p.load_s(0), 5.0);
+}
+
+#[test]
+fn a_config_out_of_its_range_is_refused() {
+    assert!(Planner::new(PlanCfg { spare: 0.5, ..cfg() }, vec![]).is_err());
+    assert!(Planner::new(PlanCfg { default_load_s: -1.0, ..cfg() }, vec![]).is_err());
+    assert!(Planner::new(PlanCfg { load_window: 0, ..cfg() }, vec![]).is_err());
+}

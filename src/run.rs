@@ -1,0 +1,374 @@
+//! The running scheduler, the small API over the planner: `notify`, `prefetch`, `wait`.
+//!
+//! Each thread that uses units takes its own `Notifier`: a lock-free single-producer single-consumer ring (rtrb) into
+//! the scheduler thread, so a notify is a push and a wake, never a lock or a load. The scheduler drains the rings,
+//! feeds the planner, starts loads on a pool of loader threads and unloads; it spins `spin_us` after its last
+//! activity and then parks until the planner's next wake, a poll of the memory (`poll_s`) or a new event.
+//!
+//! The backend does the copies: CPU threads, ONNX sessions, CUDA (`cuda`: a copy stream, and `ready` makes the
+//! consumer's compute stream wait on the event recorded after the unit's copy). The library knows none of them.
+//!
+//! A unit in use is never unloaded: `wait` counts it busy before it asks, and the scheduler leaves a unit only after
+//! moving it from Ready to Evicting and finding it not busy; otherwise it is kept.
+
+use crate::planner::{PlanCfg, Planner, UnitCfg};
+use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::{JoinHandle, Thread};
+use std::time::{Duration, Instant};
+
+/// What a backend does with a unit.
+pub trait Backend: Send + Sync + 'static {
+    /// Bring `unit` into memory, on a loader thread. An asynchronous backend may return once the copy is queued.
+    fn load(&self, unit: usize) -> Result<(), String>;
+    fn unload(&self, unit: usize);
+    /// On the consumer's thread inside `wait`, before it computes: a CUDA backend makes the compute stream wait on
+    /// the event recorded after the unit's copy.
+    fn ready(&self, _unit: usize) -> Result<(), String> {
+        Ok(())
+    }
+    /// Bytes above the reserve now (negative: memory is short).
+    fn headroom(&self) -> isize;
+}
+
+/// A signal for the planner. `Signal`: an event with no order of its own (start of speech, end of a token), the
+/// planner learns which units follow it. `Next`: the graph's order, `unit` is used `in_s` from now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Signal(u32),
+    Next { unit: usize, in_s: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunCfg {
+    pub plan: PlanCfg,
+    /// slots of each thread's ring
+    pub ring: usize,
+    /// the scheduler spins this long after its last activity before it parks, µs
+    pub spin_us: u64,
+    /// the longest park: the memory is read again at least this often, s
+    pub poll_s: f64,
+    /// loader threads
+    pub loaders: usize,
+}
+
+impl RunCfg {
+    pub fn validate(&self) -> Result<(), String> {
+        self.plan.validate()?;
+        if self.ring == 0 {
+            return Err("ring must be at least 1".into());
+        }
+        if self.loaders == 0 {
+            return Err("loaders must be at least 1".into());
+        }
+        if !(self.poll_s.is_finite() && self.poll_s > 0.0) {
+            return Err(format!("poll_s must be above 0, got {}", self.poll_s));
+        }
+        Ok(())
+    }
+}
+
+enum Msg {
+    Event(Event, Instant),
+    Want { unit: usize, batch: u64, at: Instant },
+}
+
+const UNLOADED: u8 = 0;
+const LOADING: u8 = 1;
+const READY: u8 = 2;
+const EVICTING: u8 = 3;
+const FAILED: u8 = 4;
+
+#[derive(Default)]
+struct Slot {
+    state: AtomicU8,
+    busy: AtomicUsize,
+    /// loads finished, ok or not: a waiter wants an outcome newer than the one it saw
+    outcomes: AtomicU64,
+    error: Mutex<Option<String>>,
+    lock: Mutex<()>,
+    changed: Condvar,
+}
+
+impl Slot {
+    fn set(&self, state: u8) {
+        let _g = self.lock.lock().unwrap();
+        self.state.store(state, SeqCst);
+        self.changed.notify_all();
+    }
+}
+
+struct Shared {
+    slots: Vec<Slot>,
+    backend: Arc<dyn Backend>,
+    fresh: Mutex<Vec<Consumer<Msg>>>,
+    has_fresh: AtomicBool,
+    stop: AtomicBool,
+    rounds: AtomicU64,
+    scheduler: OnceLock<Thread>,
+    ring: usize,
+}
+
+impl Shared {
+    fn wake(&self) {
+        if let Some(t) = self.scheduler.get() {
+            t.unpark();
+        }
+    }
+}
+
+pub struct Offload {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// One thread's handle: its own ring into the scheduler.
+pub struct Notifier {
+    ring: Producer<Msg>,
+    shared: Arc<Shared>,
+}
+
+/// A unit in use: it stays in memory until the guard is dropped.
+#[derive(Debug)]
+pub struct Guard {
+    shared: Arc<Shared>,
+    unit: usize,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("offload::run::Shared")
+    }
+}
+
+impl Offload {
+    pub fn start<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>) -> Result<Self, String> {
+        cfg.validate()?;
+        let planner = Planner::new(cfg.plan, units)?;
+        let shared = Arc::new(Shared {
+            slots: (0..planner.units()).map(|_| Slot::default()).collect(),
+            backend,
+            fresh: Mutex::new(Vec::new()),
+            has_fresh: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            rounds: AtomicU64::new(0),
+            scheduler: OnceLock::new(),
+            ring: cfg.ring,
+        });
+        let (jobs, job_rx) = channel::<usize>();
+        let (done, done_rx) = channel::<(usize, Result<(), String>, f64)>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        for i in 0..cfg.loaders {
+            let (shared, job_rx, done) = (shared.clone(), job_rx.clone(), done.clone());
+            std::thread::Builder::new()
+                .name(format!("offload-loader-{i}"))
+                .spawn(move || loader(shared, job_rx, done))
+                .map_err(|e| e.to_string())?;
+        }
+        let s = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("offload-scheduler".into())
+            .spawn(move || schedule(s, planner, cfg, jobs, done_rx))
+            .map_err(|e| e.to_string())?;
+        let _ = shared.scheduler.set(thread.thread().clone());
+        Ok(Self { shared, thread: Some(thread) })
+    }
+
+    /// A ring of this thread's own into the scheduler.
+    pub fn notifier(&self) -> Notifier {
+        let (ring, rx) = RingBuffer::new(self.shared.ring);
+        self.shared.fresh.lock().unwrap().push(rx);
+        self.shared.has_fresh.store(true, SeqCst);
+        self.shared.wake();
+        Notifier { ring, shared: self.shared.clone() }
+    }
+
+    pub fn resident(&self, unit: usize) -> bool {
+        self.shared.slots[unit].state.load(SeqCst) == READY
+    }
+
+    /// Rounds of the scheduler's loop so far (each drain of the rings).
+    pub fn rounds(&self) -> u64 {
+        self.shared.rounds.load(SeqCst)
+    }
+}
+
+impl Drop for Offload {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, SeqCst);
+        self.shared.wake();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Notifier {
+    fn push(&mut self, mut msg: Msg) {
+        loop {
+            match self.ring.push(msg) {
+                Ok(()) => break,
+                Err(PushError::Full(m)) => {
+                    msg = m;
+                    self.shared.wake();
+                    std::thread::yield_now();
+                }
+            }
+        }
+        self.shared.wake();
+    }
+
+    pub fn notify(&mut self, event: Event) {
+        self.push(Msg::Event(event, Instant::now()));
+    }
+
+    /// The unit is needed now: load it if it is not in memory.
+    pub fn prefetch(&mut self, unit: usize) {
+        self.notify(Event::Next { unit, in_s: 0.0 });
+    }
+
+    /// A use of `unit` by `batch`: returns once it is in memory, and it stays there while the guard lives.
+    pub fn wait(&mut self, unit: usize, batch: u64) -> Result<Guard, String> {
+        let shared = self.shared.clone();
+        let slot = shared.slots.get(unit).ok_or_else(|| format!("no unit {unit}"))?;
+        let seen = slot.outcomes.load(SeqCst);
+        slot.busy.fetch_add(1, SeqCst);
+        let guard = Guard { shared: self.shared.clone(), unit };
+        self.push(Msg::Want { unit, batch, at: Instant::now() });
+        let ready = |s: u8| s == READY || (s == FAILED && slot.outcomes.load(SeqCst) > seen);
+        if !ready(slot.state.load(SeqCst)) {
+            let mut g = slot.lock.lock().unwrap();
+            while !ready(slot.state.load(SeqCst)) {
+                g = slot.changed.wait(g).unwrap();
+            }
+        }
+        if slot.state.load(SeqCst) == FAILED {
+            return Err(slot.error.lock().unwrap().clone().unwrap_or_default());
+        }
+        self.shared.backend.ready(unit)?;
+        Ok(guard)
+    }
+}
+
+impl Guard {
+    pub fn unit(&self) -> usize {
+        self.unit
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.shared.slots[self.unit].busy.fetch_sub(1, SeqCst);
+        self.shared.wake();
+    }
+}
+
+fn loader(shared: Arc<Shared>, jobs: Arc<Mutex<Receiver<usize>>>, done: Sender<(usize, Result<(), String>, f64)>) {
+    loop {
+        let job = jobs.lock().unwrap().recv();
+        let Ok(unit) = job else { return };
+        let t = Instant::now();
+        let result = shared.backend.load(unit);
+        if done.send((unit, result, t.elapsed().as_secs_f64())).is_err() {
+            return;
+        }
+        shared.wake();
+    }
+}
+
+fn schedule(
+    shared: Arc<Shared>,
+    mut planner: Planner,
+    cfg: RunCfg,
+    jobs: Sender<usize>,
+    done: Receiver<(usize, Result<(), String>, f64)>,
+) {
+    let epoch = Instant::now();
+    let secs = |t: Instant| t.saturating_duration_since(epoch).as_secs_f64();
+    let poll = Duration::from_secs_f64(cfg.poll_s);
+    let spin = Duration::from_micros(cfg.spin_us);
+    let mut rings: Vec<Consumer<Msg>> = Vec::new();
+    let mut wake_at: Option<f64> = None;
+    let mut next_poll = Instant::now();
+    let mut active = Instant::now();
+    while !shared.stop.load(SeqCst) {
+        shared.rounds.fetch_add(1, SeqCst);
+        if shared.has_fresh.swap(false, SeqCst) {
+            rings.append(&mut shared.fresh.lock().unwrap());
+        }
+        let mut changed = false;
+        for ring in &mut rings {
+            while let Ok(msg) = ring.pop() {
+                changed = true;
+                match msg {
+                    Msg::Event(Event::Signal(kind), t) => planner.signal(secs(t), kind),
+                    Msg::Event(Event::Next { unit, in_s }, t) if unit < planner.units() => planner.next(secs(t), unit, in_s),
+                    Msg::Event(Event::Next { .. }, _) => {}
+                    Msg::Want { unit, batch, at } => planner.want(secs(at), unit, batch),
+                }
+            }
+        }
+        while let Ok((unit, result, took)) = done.try_recv() {
+            changed = true;
+            let slot = &shared.slots[unit];
+            match result {
+                Ok(()) => {
+                    planner.loaded(unit, took);
+                    slot.outcomes.fetch_add(1, SeqCst);
+                    slot.set(READY);
+                }
+                Err(e) => {
+                    planner.failed(unit);
+                    *slot.error.lock().unwrap() = Some(e);
+                    slot.outcomes.fetch_add(1, SeqCst);
+                    slot.set(FAILED);
+                }
+            }
+        }
+        let now = Instant::now();
+        let due = now >= next_poll || wake_at.is_some_and(|w| secs(now) >= w);
+        if changed || due {
+            for (u, slot) in shared.slots.iter().enumerate() {
+                planner.set_busy(u, slot.busy.load(SeqCst) > 0);
+            }
+            let plan = planner.plan(secs(now), shared.backend.headroom());
+            for u in plan.unload {
+                let slot = &shared.slots[u];
+                let evicting = slot.state.compare_exchange(READY, EVICTING, SeqCst, SeqCst).is_ok();
+                if evicting && slot.busy.load(SeqCst) == 0 {
+                    shared.backend.unload(u);
+                    slot.set(UNLOADED);
+                } else {
+                    if evicting {
+                        slot.set(READY);
+                    }
+                    planner.kept(u);
+                }
+            }
+            for u in plan.load {
+                shared.slots[u].set(LOADING);
+                if jobs.send(u).is_err() {
+                    return;
+                }
+            }
+            wake_at = plan.wake_at;
+            next_poll = now + poll;
+        }
+        if changed {
+            active = now;
+            continue;
+        }
+        if now.duration_since(active) < spin {
+            std::hint::spin_loop();
+            continue;
+        }
+        let mut until = next_poll.saturating_duration_since(now);
+        if let Some(w) = wake_at {
+            until = until.min(Duration::from_secs_f64((w - secs(now)).max(0.0)));
+        }
+        std::thread::park_timeout(until);
+    }
+}
