@@ -44,7 +44,7 @@ pub enum Event {
     Off { unit: usize },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCfg {
     pub plan: PlanCfg,
     /// slots of each thread's ring
@@ -151,7 +151,7 @@ impl Offload {
     pub fn start<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>) -> Result<Self, String> {
         cfg.validate()?;
         let pools = units.iter().map(|u| u.pool + 1).max().unwrap_or(0);
-        let planner = Planner::new(cfg.plan, units)?;
+        let planner = Planner::new(cfg.plan.clone(), units)?;
         let shared = Arc::new(Shared {
             slots: (0..planner.units()).map(|_| Slot::default()).collect(),
             backend,

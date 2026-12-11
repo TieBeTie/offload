@@ -14,6 +14,7 @@ fn cfg() -> PlanCfg {
         load_estimate: Estimate::Median,
         default_load_s: 2.0,
         spare: 1.5,
+        rent_s_per_gib: vec![],
     }
 }
 
@@ -194,4 +195,57 @@ fn a_unit_switched_off_leaves_and_is_not_preloaded_until_it_is_wanted() {
     assert!(plan(&mut p, 2.0, BIG).load.is_empty(), "off: no preload, cold or known");
     p.want(3.0, 0, 1);
     assert_eq!(plan(&mut p, 3.0, BIG).load, vec![0]);
+}
+
+const GIB: usize = 1 << 30;
+
+fn regular(rent: f64, first: bool) -> Planner {
+    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![rent], ..cfg() }, vec![UnitCfg { bytes: GIB, first, pool: 0 }]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
+        p.want(t, 0, i as u64);
+        if i == 0 {
+            p.plan(t, &[BIG]);
+            p.loaded(0, 2.0);
+        }
+    }
+    p
+}
+
+/// Memory has a rent: a unit whose expected wait saved is below the rent of its bytes leaves even with room, and
+/// comes back when its chance makes it worth the rent. Uses every 10 s, a load of 2 s, 1 GiB at 1 s per GiB: right
+/// after a use nothing is expected, so it leaves; 8 s after its last use four uses in five come within 2 s, a loss of
+/// 1.5 s above the rent of 1 s, so it loads.
+#[test]
+fn a_unit_below_its_rent_leaves_with_room_and_comes_back_when_it_pays() {
+    let mut p = regular(1.0, false);
+    let out = p.plan(30.0, &[BIG]);
+    assert_eq!(out.unload, vec![0]);
+    assert_eq!(out.wake_at, Some(38.0));
+    assert_eq!(p.plan(38.0, &[BIG]).load, vec![0]);
+}
+
+/// At 2 s per GiB it never pays (1.5 s at best): it stays out until it is asked for.
+#[test]
+fn a_unit_that_never_pays_its_rent_loads_only_when_asked_for() {
+    let mut p = regular(2.0, false);
+    assert_eq!(p.plan(30.0, &[BIG]).unload, vec![0]);
+    let out = p.plan(38.0, &[BIG]);
+    assert!(out.load.is_empty());
+    assert_eq!(out.wake_at, None);
+    p.want(40.0, 0, 9);
+    assert_eq!(p.plan(40.0, &[BIG]).load, vec![0]);
+}
+
+/// Rule 5 holds over the rent: a cold first unit stays.
+#[test]
+fn a_cold_first_unit_pays_no_rent() {
+    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![100.0], ..cfg() }, vec![UnitCfg { bytes: GIB, first: true, pool: 0 }]).unwrap();
+    assert_eq!(p.plan(0.0, &[BIG]).load, vec![0]);
+    p.loaded(0, 2.0);
+    assert!(p.plan(1.0, &[BIG]).unload.is_empty());
+}
+
+#[test]
+fn a_negative_rent_is_refused() {
+    assert!(Planner::new(PlanCfg { rent_s_per_gib: vec![-1.0], ..cfg() }, vec![]).is_err());
 }

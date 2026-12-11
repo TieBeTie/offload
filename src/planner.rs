@@ -16,7 +16,7 @@ use crate::stats::{Estimate, Series};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanCfg {
     pub gaps: GapsCfg,
     /// loads kept, and how they are estimated
@@ -26,6 +26,9 @@ pub struct PlanCfg {
     pub default_load_s: f64,
     /// a known use is loaded load time · spare ahead (at least 1)
     pub spare: f64,
+    /// the rent of memory in each pool, s of expected wait per GiB held: a unit stays only while the wait it saves
+    /// is above its rent (0, or a pool not listed: memory with room is free)
+    pub rent_s_per_gib: Vec<f64>,
 }
 
 impl PlanCfg {
@@ -46,6 +49,9 @@ impl PlanCfg {
         }
         if !(self.spare.is_finite() && self.spare >= 1.0) {
             return Err(format!("spare must be at least 1, got {}", self.spare));
+        }
+        if let Some(r) = self.rent_s_per_gib.iter().find(|r| !(r.is_finite() && **r >= 0.0)) {
+            return Err(format!("rent_s_per_gib must be 0 or above, got {r}"));
         }
         Ok(())
     }
@@ -213,10 +219,23 @@ impl Planner {
         self.units.len()
     }
 
+    /// The first unit of a model before its gaps are warm (rule 5).
+    fn cold(&self, i: usize) -> bool {
+        let u = &self.units[i];
+        u.cfg.first && !u.gaps.warm()
+    }
+
+    /// The rent of the unit's bytes in its pool, s of expected wait.
+    fn rent(&self, i: usize) -> f64 {
+        let u = &self.units[i];
+        let per_gib = self.cfg.rent_s_per_gib.get(u.cfg.pool).copied().unwrap_or(0.0);
+        u.cfg.bytes as f64 / (1u64 << 30) as f64 * per_gib
+    }
+
     /// P(used within its load time) at `now`.
     fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
-        if u.cfg.first && !u.gaps.warm() {
+        if self.cold(i) {
             return 1.0;
         }
         let t = self.load_s(i);
@@ -310,7 +329,13 @@ impl Planner {
             free(victims, &mut self.units, &mut views, &mut room, out);
         }
 
-        // the rest: the most valuable first, when it beats the price of its memory
+        // a unit that saves less wait than the rent of its memory leaves, room or not; a cold first one stays
+        let below: Vec<usize> = (0..views.len())
+            .filter(|&i| views[i].loaded && !views[i].busy && !self.cold(i) && loss(&views[i], spare) < self.rent(i))
+            .collect();
+        free(below, &mut self.units, &mut views, &mut room, out);
+
+        // the rest: the most valuable first, when it beats the price and the rent of its memory
         let mut candidates: Vec<usize> =
             (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy && !self.units[i].off).collect();
         candidates.sort_by(|&a, &b| loss(&views[b], spare).total_cmp(&loss(&views[a], spare)));
@@ -320,7 +345,7 @@ impl Planner {
                 continue;
             }
             let Some(cost) = price(&views, views[i].bytes, room, spare) else { continue };
-            if gain > cost {
+            if gain > cost + self.rent(i) || (self.cold(i) && gain > cost) {
                 let short = views[i].bytes as isize - room;
                 if short > 0 {
                     if let Some(victims) = evict(&views, short as usize, spare) {
@@ -354,7 +379,7 @@ impl Planner {
                 at(next - load * spare);
             }
             let Some(cost) = price(views, u.cfg.bytes, room, spare) else { continue };
-            let p = cost / load;
+            let p = (cost + self.rent(i)) / load;
             if let Some((last, _)) = u.last {
                 if let Some(s) = u.gaps.first_above(now - last, load, p) {
                     at(last + s);

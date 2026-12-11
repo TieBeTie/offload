@@ -23,6 +23,7 @@ fn cfg() -> RunCfg {
             load_estimate: Estimate::Median,
             default_load_s: 0.05,
             spare: 1.5,
+            rent_s_per_gib: vec![],
         },
         ring: 1024,
         spin_us: 200,
