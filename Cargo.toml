@@ -8,9 +8,15 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 rtrb = "0.4"
+cudarc = { version = "0.19", optional = true, default-features = false, features = ["std", "driver", "cuda-version-from-build-system", "fallback-dynamic-loading"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "cuda-version-from-build-system", "fallback-dynamic-loading"] }
 serde_json = "1"
+
+[features]
+# the CUDA backend: copies on a stream of their own, the compute stream waits on each unit's event
+cuda = ["dep:cudarc"]

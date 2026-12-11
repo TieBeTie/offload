@@ -13,6 +13,8 @@
 
 pub mod budget;
 pub mod chance;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod lateness;
 pub mod pipeline;
 pub mod planner;
