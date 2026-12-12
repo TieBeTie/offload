@@ -78,6 +78,7 @@ impl RunCfg {
 enum Msg {
     Event(Event, Instant),
     Want { unit: usize, batch: u64, at: Instant },
+    Used { units: Arc<[usize]>, batch: u64, at: Instant },
 }
 
 const UNLOADED: u8 = 0;
@@ -232,6 +233,14 @@ impl Notifier {
         self.push(Msg::Event(event, Instant::now()));
     }
 
+    /// A use of `units` together by `batch`, which does without those not in memory (the blocks of one model, which it
+    /// reads itself). It is learned from, and a unit loads only where the plan has room for it, while `wait` loads
+    /// it whatever it costs. One message and one time for all: told one by one, the blocks not told yet would look
+    /// due and take the place of those just used.
+    pub fn used(&mut self, units: &Arc<[usize]>, batch: u64) {
+        self.push(Msg::Used { units: units.clone(), batch, at: Instant::now() });
+    }
+
     /// The unit is needed now: load it if it is not in memory, switched off or not.
     pub fn prefetch(&mut self, unit: usize) {
         self.notify(Event::On { unit });
@@ -318,6 +327,9 @@ fn schedule(
                     Msg::Event(Event::On { unit }, t) if unit < planner.units() => planner.on(secs(t), unit),
                     Msg::Event(Event::Next { .. } | Event::Off { .. } | Event::On { .. }, _) => {}
                     Msg::Want { unit, batch, at } => planner.want(secs(at), unit, batch),
+                    Msg::Used { units, batch, at } => {
+                        units.iter().filter(|&&u| u < shared.slots.len()).for_each(|&u| planner.used(secs(at), u, batch));
+                    }
                 }
             }
         }

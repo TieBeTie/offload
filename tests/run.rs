@@ -211,3 +211,28 @@ fn a_unit_switched_off_leaves_and_the_next_wait_brings_it_back() {
     assert!(off.resident(0));
     assert_eq!(fake.loads(), vec![0, 0]);
 }
+
+/// The blocks of one model, which a phrase reads itself when they are not held: each phrase notes their use, and the
+/// scheduler holds only as many as there is room for, without swapping one for another of the same worth.
+#[test]
+fn units_only_used_never_take_more_than_the_room() {
+    let fake = Fake::new(30, 2 * BYTES as isize + 50);
+    let mut all = units(6);
+    all.iter_mut().for_each(|u| u.first = true);
+    let off = Offload::start(cfg(), all, fake.clone()).unwrap();
+    let mut n = off.notifier();
+    let blocks: Arc<[usize]> = (0..6).collect();
+    for batch in 0..20 {
+        n.used(&blocks, batch);
+        std::thread::sleep(Duration::from_millis(80));
+        let held = (0..6).filter(|&u| off.resident(u)).count();
+        assert!(held <= 2, "{held} held with room for 2");
+    }
+    let t = Instant::now(); // one may be on its way in another's place
+    while (0..6).filter(|&u| off.resident(u)).count() < 2 && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!((0..6).filter(|&u| off.resident(u)).count(), 2, "the room is used");
+    // each may be tried once, to measure its load
+    assert!(fake.loads().len() <= 9, "swapped in turn: {:?}", fake.loads());
+}

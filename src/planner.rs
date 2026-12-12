@@ -352,7 +352,9 @@ impl Planner {
             if gain <= 0.0 {
                 continue;
             }
-            let Some(cost) = price(&views, views[i].bytes, room, spare) else { continue };
+            // what leaves for it must be worth less by the margin of the load times (spare), else units of one worth
+            // take each other's place by the noise of their measured loads
+            let Some(cost) = price(&views, views[i].bytes, room, spare).map(|c| c * spare) else { continue };
             if gain > cost + self.rent(i) || (self.cold(i) && gain > cost) {
                 let short = views[i].bytes as isize - room;
                 if short > 0 {
@@ -386,7 +388,7 @@ impl Planner {
             if let Some(next) = u.next_at {
                 at(next - load * spare);
             }
-            let Some(cost) = price(views, u.cfg.bytes, room, spare) else { continue };
+            let Some(cost) = price(views, u.cfg.bytes, room, spare).map(|c| c * spare) else { continue };
             let p = (cost + self.rent(i)) / load;
             if let Some((last, _)) = u.last {
                 if let Some(s) = u.gaps.first_above(now - last, load, p) {
