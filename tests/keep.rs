@@ -53,7 +53,7 @@ fn started(open: bool, units: usize) -> (Offload, Arc<Fake>) {
         poll_s: 0.02,
         loaders: 2,
     };
-    let units = (0..units).map(|_| UnitCfg { bytes: BYTES, first: false, pool: 0, head: None }).collect();
+    let units = (0..units).map(|_| UnitCfg { bytes: BYTES, pool: 0, head: None }).collect();
     (Offload::start(cfg, units, fake.clone()).unwrap(), fake)
 }
 

@@ -68,7 +68,7 @@ fn cfg() -> RunCfg {
 }
 
 fn units(n: usize) -> Vec<UnitCfg> {
-    (0..n).map(|_| UnitCfg { bytes: BYTES, first: false, pool: 0, head: None }).collect()
+    (0..n).map(|_| UnitCfg { bytes: BYTES, pool: 0, head: None }).collect()
 }
 
 #[test]
@@ -217,8 +217,7 @@ fn a_unit_switched_off_leaves_and_the_next_wait_brings_it_back() {
 #[test]
 fn units_only_used_never_take_more_than_the_room() {
     let fake = Fake::new(30, 2 * BYTES as isize + 50);
-    let mut all = units(6);
-    all.iter_mut().for_each(|u| u.first = true);
+    let all = units(6);
     let off = Offload::start(cfg(), all, fake.clone()).unwrap();
     let mut n = off.notifier();
     let blocks: Arc<[usize]> = (0..6).collect();

@@ -38,7 +38,7 @@ fn cuda(sizes: &[usize]) -> Arc<Cuda> {
 }
 
 fn units(c: &Cuda) -> Vec<UnitCfg> {
-    c.sizes().into_iter().map(|bytes| UnitCfg { bytes, first: false, pool: 0, head: None }).collect()
+    c.sizes().into_iter().map(|bytes| UnitCfg { bytes, pool: 0, head: None }).collect()
 }
 
 /// The copy runs on its own stream and the compute stream reads the unit right after `wait`, without a synchronize

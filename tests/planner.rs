@@ -18,13 +18,13 @@ fn cfg() -> PlanCfg {
     }
 }
 
-fn unit(first: bool) -> UnitCfg {
-    UnitCfg { bytes: 100, first, pool: 0, head: None }
+fn unit() -> UnitCfg {
+    UnitCfg { bytes: 100, pool: 0, head: None }
 }
 
 /// A block of the model whose first block is unit 0.
 fn block() -> UnitCfg {
-    UnitCfg { head: Some(0), ..unit(false) }
+    UnitCfg { head: Some(0), ..unit() }
 }
 
 /// 2026-12-13: the order of a model's blocks is in the loss as slack. Once the first block is used, block k is
@@ -32,7 +32,7 @@ fn block() -> UnitCfg {
 /// can be waited for: a block whose slack covers its load is not held, it is loaded on the way, in time for its use.
 #[test]
 fn a_block_is_held_only_for_the_part_of_its_load_its_place_in_the_order_does_not_cover() {
-    let mut p = Planner::new(cfg(), vec![unit(true), block(), block()]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit(), block(), block()]).unwrap();
     p.want(0.0, 0, 0);
     assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0, 1, 2], "no pass measured yet: the blocks come with the first");
     for u in 0..3 {
@@ -60,11 +60,11 @@ fn plan(p: &mut Planner, now: f64, headroom: isize) -> Plan {
 /// model never used (a recognizer not chosen) does not load for being first.
 #[test]
 fn a_first_unit_stays_resident_from_its_first_use_while_cold_and_an_unused_one_never_loads() {
-    let mut p = Planner::new(cfg(), vec![unit(true), unit(true)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
     assert!(plan(&mut p, 0.0, BIG).load.is_empty(), "never used: nothing");
     p.want(0.0, 0, 0);
     assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0], "used: loads, the other still not");
-    let mut q = Planner::new(PlanCfg { rent_s_per_gib: vec![1e9], ..cfg() }, vec![unit(true)]).unwrap();
+    let mut q = Planner::new(PlanCfg { rent_s_per_gib: vec![1e9], ..cfg() }, vec![unit()]).unwrap();
     q.want(0.0, 0, 0);
     q.plan(0.0, &[BIG]);
     q.loaded(0, 2.0);
@@ -74,7 +74,7 @@ fn a_first_unit_stays_resident_from_its_first_use_while_cold_and_an_unused_one_n
 /// A unit that is asked for loads whatever it costs, evicting what the policy picks.
 #[test]
 fn a_wanted_unit_loads_even_without_room_and_the_cheapest_leaves_for_it() {
-    let mut p = Planner::new(cfg(), vec![unit(false), unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
     p.want(0.0, 0, 1);
     assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0]);
     p.loaded(0, 2.0);
@@ -88,7 +88,7 @@ fn a_wanted_unit_loads_even_without_room_and_the_cheapest_leaves_for_it() {
 /// pressure the unit leaves; it is due again 8 s after its last use, when four uses in five came within 2 s.
 #[test]
 fn a_regular_unit_leaves_under_pressure_and_comes_back_just_before_its_next_use() {
-    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
         p.want(t, 0, i as u64);
         if i == 0 {
@@ -106,7 +106,7 @@ fn a_regular_unit_leaves_under_pressure_and_comes_back_just_before_its_next_use(
 /// The pieces of one batch are one use: only the pause between batches is a gap.
 #[test]
 fn uses_within_one_batch_are_one_use() {
-    let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     for t in [0.0, 0.1, 0.2, 10.0, 10.1, 20.0] {
         p.want(t, 0, (t / 10.0) as u64);
     }
@@ -116,7 +116,7 @@ fn uses_within_one_batch_are_one_use() {
 /// Rule 2: a known use, from the graph's order, is loaded its load time times the spare ahead of it.
 #[test]
 fn a_known_next_use_loads_just_in_time() {
-    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     p.next(0.0, 0, 5.0);
     let out = plan(&mut p, 0.0, BIG);
     assert!(out.load.is_empty());
@@ -125,11 +125,12 @@ fn a_known_next_use_loads_just_in_time() {
 }
 
 /// Rule 3: a root with no order of its own. A signal (start of speech) that was followed by the unit's use 0.3 s
-/// later loads it the moment the signal comes, though the unit's own pauses expect nothing.
+/// later loads it the moment the signal comes, though the unit's own pauses expect nothing (four uses: its pauses
+/// are warm, the cold start is over).
 #[test]
 fn a_signal_that_preceded_uses_loads_the_unit_when_it_comes() {
-    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
-    for (i, t) in [0.0, 10.0, 20.0].into_iter().enumerate() {
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
         p.signal(t, 7);
         p.want(t + 0.3, 0, i as u64);
         if i == 0 {
@@ -146,7 +147,7 @@ fn a_signal_that_preceded_uses_loads_the_unit_when_it_comes() {
 /// A signal that no use followed is a miss and lowers that signal's chance.
 #[test]
 fn a_signal_without_a_use_counts_as_a_miss() {
-    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     p.signal(0.0, 7);
     p.want(0.3, 0, 0);
     p.signal(10.0, 7);
@@ -156,7 +157,7 @@ fn a_signal_without_a_use_counts_as_a_miss() {
 
 #[test]
 fn a_busy_unit_never_leaves() {
-    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     p.want(0.0, 0, 0);
     plan(&mut p, 0.0, BIG);
     p.loaded(0, 1.0);
@@ -167,7 +168,7 @@ fn a_busy_unit_never_leaves() {
 /// Bytes being loaded are not free: two units of 100 known to be used now, with 150 of room, the second waits.
 #[test]
 fn loads_in_flight_hold_their_bytes() {
-    let mut p = Planner::new(cfg(), vec![unit(false), unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
     p.next(0.0, 0, 0.0);
     p.next(0.0, 1, 0.0);
     assert_eq!(plan(&mut p, 0.0, 150).load, vec![0]);
@@ -176,7 +177,7 @@ fn loads_in_flight_hold_their_bytes() {
 /// The load time is measured: the median of the loads seen replaces the default.
 #[test]
 fn the_load_time_is_the_estimate_of_the_loads_measured() {
-    let mut p = Planner::new(cfg(), vec![unit(false)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     assert_eq!(p.load_s(0), 2.0);
     for (took, t) in [(4.0, 0.0), (6.0, 10.0), (5.0, 20.0)] {
         p.want(t, 0, t as u64);
@@ -198,8 +199,8 @@ fn a_config_out_of_its_range_is_refused() {
 /// the price in its own pool.
 #[test]
 fn each_pool_has_its_own_headroom_and_evicts_only_its_own_units() {
-    let ram = UnitCfg { bytes: 100, first: false, pool: 0, head: None };
-    let card = UnitCfg { bytes: 100, first: false, pool: 1, head: None };
+    let ram = UnitCfg { bytes: 100, pool: 0, head: None };
+    let card = UnitCfg { bytes: 100, pool: 1, head: None };
     let mut p = Planner::new(cfg(), vec![ram, card]).unwrap();
     for u in [0, 1] {
         p.want(0.0, u, 0);
@@ -213,7 +214,7 @@ fn each_pool_has_its_own_headroom_and_evicts_only_its_own_units() {
 
 #[test]
 fn a_pool_with_no_headroom_given_decides_nothing() {
-    let card = UnitCfg { bytes: 100, first: false, pool: 1, head: None };
+    let card = UnitCfg { bytes: 100, pool: 1, head: None };
     assert!(Planner::new(cfg(), vec![card]).is_ok());
     let mut p = Planner::new(cfg(), vec![card]).unwrap();
     p.want(0.0, 0, 0);
@@ -226,7 +227,7 @@ fn a_pool_with_no_headroom_given_decides_nothing() {
 #[test]
 fn a_unit_missed_after_the_plan_sent_it_away_is_the_last_to_leave() {
     let mut p = {
-        let mut p = Planner::new(cfg(), vec![unit(true), unit(true)]).unwrap();
+        let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
         p.want(0.0, 0, 0);
         p.want(0.0, 1, 0);
         assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0, 1]);
@@ -241,7 +242,7 @@ fn a_unit_missed_after_the_plan_sent_it_away_is_the_last_to_leave() {
     assert_eq!((p.misses(0), p.misses(1)), (1, 0));
     assert_eq!(plan(&mut p, 3.0, -1).unload, vec![1], "the one that was missed stays, the other leaves");
 
-    let mut off = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    let mut off = Planner::new(cfg(), vec![unit()]).unwrap();
     off.want(0.0, 0, 0);
     plan(&mut off, 0.0, BIG);
     off.loaded(0, 1.0);
@@ -254,7 +255,7 @@ fn a_unit_missed_after_the_plan_sent_it_away_is_the_last_to_leave() {
 /// A unit switched off (F9) leaves as soon as it is not in use, is never preloaded, and a use switches it on again.
 #[test]
 fn a_unit_switched_off_leaves_and_is_not_preloaded_until_it_is_wanted() {
-    let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     p.want(0.0, 0, 0);
     assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0], "used, cold first: resident");
     p.loaded(0, 1.0);
@@ -270,7 +271,7 @@ fn a_unit_switched_off_leaves_and_is_not_preloaded_until_it_is_wanted() {
 /// A unit switched off is switched on by an explicit ask for it now (F9 on), without a use.
 #[test]
 fn a_unit_switched_off_is_switched_on_and_loaded_by_on() {
-    let mut p = Planner::new(cfg(), vec![unit(true)]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
     p.want(0.0, 0, 0);
     plan(&mut p, 0.0, BIG);
     p.loaded(0, 1.0);
@@ -288,7 +289,7 @@ fn a_unit_switched_off_is_switched_on_and_loaded_by_on() {
 /// more than the first block, and stays.
 #[test]
 fn a_block_that_came_late_is_begun_earlier_and_then_held() {
-    let mut p = Planner::new(cfg(), vec![unit(true), block()]).unwrap();
+    let mut p = Planner::new(cfg(), vec![unit(), block()]).unwrap();
     p.want(0.0, 0, 0);
     plan(&mut p, 0.0, BIG);
     p.loaded(0, 2.0);
@@ -316,8 +317,8 @@ fn a_block_that_came_late_is_begun_earlier_and_then_held() {
 
 const GIB: usize = 1 << 30;
 
-fn regular(rent: f64, first: bool) -> Planner {
-    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![rent], ..cfg() }, vec![UnitCfg { bytes: GIB, first, pool: 0, head: None }]).unwrap();
+fn regular(rent: f64) -> Planner {
+    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![rent], ..cfg() }, vec![UnitCfg { bytes: GIB, pool: 0, head: None }]).unwrap();
     for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
         p.want(t, 0, i as u64);
         if i == 0 {
@@ -334,7 +335,7 @@ fn regular(rent: f64, first: bool) -> Planner {
 /// 1.5 s above the rent of 1 s, so it loads.
 #[test]
 fn a_unit_below_its_rent_leaves_with_room_and_comes_back_when_it_pays() {
-    let mut p = regular(1.0, false);
+    let mut p = regular(1.0);
     let out = p.plan(30.0, &[BIG]);
     assert_eq!(out.unload, vec![0]);
     assert_eq!(out.wake_at, Some(38.0));
@@ -344,7 +345,7 @@ fn a_unit_below_its_rent_leaves_with_room_and_comes_back_when_it_pays() {
 /// At 2 s per GiB it never pays (1.5 s at best): it stays out until it is asked for.
 #[test]
 fn a_unit_that_never_pays_its_rent_loads_only_when_asked_for() {
-    let mut p = regular(2.0, false);
+    let mut p = regular(2.0);
     assert_eq!(p.plan(30.0, &[BIG]).unload, vec![0]);
     let out = p.plan(38.0, &[BIG]);
     assert!(out.load.is_empty());
@@ -356,7 +357,7 @@ fn a_unit_that_never_pays_its_rent_loads_only_when_asked_for() {
 /// Rule 5 holds over the rent: a cold first unit stays.
 #[test]
 fn a_cold_first_unit_pays_no_rent() {
-    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![100.0], ..cfg() }, vec![UnitCfg { bytes: GIB, first: true, pool: 0, head: None }]).unwrap();
+    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![100.0], ..cfg() }, vec![UnitCfg { bytes: GIB, pool: 0, head: None }]).unwrap();
     p.want(0.0, 0, 0);
     assert_eq!(p.plan(0.0, &[BIG]).load, vec![0]);
     p.loaded(0, 2.0);

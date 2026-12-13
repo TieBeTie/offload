@@ -65,12 +65,11 @@ impl PlanCfg {
     }
 }
 
-/// A unit: its size, whether it is the first of its model (kept resident while cold), and the pool of memory it
-/// lives in (RAM, a card): each pool has its own headroom, and a unit leaves only for its own pool.
+/// A unit: its size, the pool of memory it lives in (RAM, a card: each pool has its own headroom, and a unit leaves
+/// only for its own pool), and its place in its model.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnitCfg {
     pub bytes: usize,
-    pub first: bool,
     pub pool: usize,
     /// the first block of this unit's model, when it is a later block of it: it is used after that one in every
     /// pass, and how long after is measured (its slack). None: a model of its own, or the first block
@@ -297,7 +296,7 @@ impl Planner {
     /// a recognizer not chosen, is not cold: it is not loaded for being first.
     fn cold(&self, i: usize) -> bool {
         let u = &self.units[i];
-        u.cfg.first && u.last.is_some() && !u.gaps.warm()
+        u.cfg.head.is_none() && u.last.is_some() && !u.gaps.warm()
     }
 
     /// The rent of the unit's bytes in its pool, s of expected wait.
