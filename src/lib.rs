@@ -9,7 +9,7 @@
 //! of a use within a horizon from a decaying history of gaps, `policy` prices memory and picks what leaves, `planner`
 //! turns uses, signals and the graph's order into loads, unloads and the next wake, and `run` is the small API over it
 //! (`notify`, `prefetch`, `wait`) with a scheduler thread and a backend that does the copies: `owners` (each unit's own load and
-//! unload, on the loader threads) or `cuda` (with the feature of that name). `schedule` is the older event schedule (the Keeper), kept until its users move to `run`.
+//! unload, on the loader threads) or `cuda` (with the feature of that name).
 
 pub mod budget;
 pub mod chance;
@@ -21,5 +21,4 @@ pub mod pipeline;
 pub mod planner;
 pub mod policy;
 pub mod run;
-pub mod schedule;
 pub mod stats;
