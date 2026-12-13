@@ -19,7 +19,7 @@ pub struct View {
     pub next_s: Option<f64>,
     /// P(used within load_s), 1 for a cold first unit
     pub p: f64,
-    /// what a wait for this unit weighs: 1, more for a unit that was missed after it was sent away (`miss_step`)
+    /// what a wait for this unit weighs: 1, 1 + its misses for a unit that was missed after the plan sent it away
     pub weight: f64,
 }
 

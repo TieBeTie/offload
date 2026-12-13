@@ -30,9 +30,6 @@ pub struct PlanCfg {
     /// the rent of memory in each pool, s of expected wait per GiB held: a unit stays only while the wait it saves
     /// is above its rent (0, or a pool not listed: memory with room is free)
     pub rent_s_per_gib: Vec<f64>,
-    /// what each miss adds to the weight of a unit's loss: a unit the plan sent away and that was then needed weighs
-    /// 1 + misses · miss_step from then on, so it is the last to leave (0: a miss changes nothing)
-    pub miss_step: f64,
 }
 
 impl PlanCfg {
@@ -56,9 +53,6 @@ impl PlanCfg {
         }
         if let Some(r) = self.rent_s_per_gib.iter().find(|r| !(r.is_finite() && **r >= 0.0)) {
             return Err(format!("rent_s_per_gib must be 0 or above, got {r}"));
-        }
-        if !(self.miss_step.is_finite() && self.miss_step >= 0.0) {
-            return Err(format!("miss_step must be 0 or above, got {}", self.miss_step));
         }
         Ok(())
     }
@@ -103,8 +97,9 @@ struct Unit {
     off: bool,
     /// the plan sent it away (memory short, or below its rent) and it has not been in memory since
     sent_away: bool,
-    /// misses · miss_step: uses that found it gone after the plan sent it away
-    penalty: f64,
+    /// uses that found it gone after the plan sent it away: its loss weighs 1 + misses, the multiplier of the
+    /// constraint "no miss", raised by one at each
+    misses: u32,
 }
 
 pub struct Planner {
@@ -130,7 +125,7 @@ impl Planner {
                 wanted: false,
                 off: false,
                 sent_away: false,
-                penalty: 0.0,
+                misses: 0,
             })
             .collect();
         Ok(Self { cfg, units })
@@ -139,11 +134,10 @@ impl Planner {
     /// A use at `now` by batch `batch`: the pieces of one batch (a phrase, a pass of blocks) are one use, the gap runs
     /// from the last use of a batch to the first of the next. It closes every open signal and the known next use.
     pub fn used(&mut self, now: f64, unit: usize, batch: u64) {
-        let step = self.cfg.miss_step;
         let u = &mut self.units[unit];
         // a miss of the plan: it sent the unit away and here it is needed, counted once
         if std::mem::take(&mut u.sent_away) && !u.loaded {
-            u.penalty += step;
+            u.misses += 1;
         }
         if let Some((t, b)) = u.last {
             if b != batch {
@@ -235,9 +229,9 @@ impl Planner {
         self.units[unit].signals.get(&kind).map_or(0, |s| s.delays.len())
     }
 
-    /// What the misses of the unit have added to the weight of its loss.
-    pub fn penalty(&self, unit: usize) -> f64 {
-        self.units[unit].penalty
+    /// The misses of the unit the plan caused: what they add to the weight of its loss.
+    pub fn misses(&self, unit: usize) -> u32 {
+        self.units[unit].misses
     }
 
     pub fn is_loaded(&self, unit: usize) -> bool {
@@ -284,7 +278,7 @@ impl Planner {
                     busy: u.busy || u.loading,
                     next_s: u.next_at.map(|at| at - now),
                     p: self.chance(now, i),
-                    weight: 1.0 + u.penalty,
+                    weight: 1.0 + u.misses as f64,
                 }
             })
             .collect()
