@@ -59,10 +59,19 @@ pub enum Why {
 
 /// What the scheduler did, for whoever measures it (`Offload::start_observed`). Times in seconds, `headroom` is the
 /// room of the unit's pool above its reserve in bytes, read in the round of the fact.
+/// Who asked for a load: a use that had to wait for it (a miss), a prefetch, or the plan on its own (a forecast, a
+/// signal it has learned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Use,
+    Prefetch,
+    Plan,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fact {
-    /// a load ended, `took_s` on its loader thread
-    Loaded { unit: usize, took_s: f64, headroom: isize },
+    /// a load ended, `took_s` on its loader thread: who asked for it, and the last signal before it began with its age
+    Loaded { unit: usize, took_s: f64, headroom: isize, by: By, signal: Option<(u32, f64)> },
     Failed { unit: usize, took_s: f64 },
     Unloaded { unit: usize, why: Why, headroom: isize },
     /// a `wait` returned: whether the unit was in memory when asked for, how long the use waited, and the last
@@ -379,6 +388,9 @@ fn schedule(
     // no activity yet: nothing to spin for at the start
     let mut active = Instant::now().checked_sub(spin).unwrap_or_else(Instant::now);
     let mut off = vec![false; pool_of.len()];
+    // who asked for each unit since it was last in memory, and what its running load began with
+    let mut asked: Vec<Option<By>> = vec![None; pool_of.len()];
+    let mut began: Vec<(By, Option<(u32, f64)>)> = vec![(By::Plan, None); pool_of.len()];
     let room = |unit: usize| shared.backend.headroom(pool_of[unit]);
     while !shared.stop.load(SeqCst) {
         shared.rounds.fetch_add(1, SeqCst);
@@ -398,11 +410,17 @@ fn schedule(
                     }
                     Msg::Event(Event::On { unit }, t) if unit < planner.units() => {
                         off[unit] = false;
+                        if asked[unit].is_none() && shared.slots[unit].state.load(SeqCst) != READY {
+                            asked[unit] = Some(By::Prefetch);
+                        }
                         planner.on(secs(t), unit)
                     }
                     Msg::Event(Event::Next { .. } | Event::Off { .. } | Event::On { .. }, _) => {}
                     Msg::Want { unit, batch, at } => {
                         off[unit] = false;
+                        if shared.slots[unit].state.load(SeqCst) != READY {
+                            asked[unit] = Some(By::Use);
+                        }
                         planner.want(secs(at), unit, batch)
                     }
                     Msg::Used { units, batch, at } => {
@@ -420,7 +438,8 @@ fn schedule(
                     slot.outcomes.fetch_add(1, SeqCst);
                     slot.set(READY);
                     if shared.observe.is_some() {
-                        shared.tell(Fact::Loaded { unit, took_s: took, headroom: room(unit) });
+                        let (by, signal) = began[unit];
+                        shared.tell(Fact::Loaded { unit, took_s: took, headroom: room(unit), by, signal });
                     }
                 }
                 Err(e) => {
@@ -457,6 +476,8 @@ fn schedule(
                 }
             }
             for u in plan.load {
+                let signal = shared.signal.lock().unwrap().map(|(kind, at)| (kind, now.saturating_duration_since(at).as_secs_f64()));
+                began[u] = (asked[u].take().unwrap_or(By::Plan), signal);
                 shared.slots[u].set(LOADING);
                 if jobs.send(u).is_err() {
                     return;

@@ -3,7 +3,7 @@
 
 use offload::chance::GapsCfg;
 use offload::planner::{PlanCfg, UnitCfg};
-use offload::run::{Backend, Event, Fact, Offload, RunCfg, Why};
+use offload::run::{Backend, By, Event, Fact, Offload, RunCfg, Why};
 use offload::stats::Estimate;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -268,6 +268,29 @@ fn the_observer_is_told_each_load_and_how_long_each_use_waited() {
     assert_eq!(uses.len(), 2, "{facts:?}");
     assert!(uses[0].0 == 7 && !uses[0].1 && uses[0].2 >= 0.04, "the cold use waited for the load: {uses:?}");
     assert!(uses[1].0 == 8 && uses[1].1 && uses[1].2 < 0.02, "the second found it in memory: {uses:?}");
+}
+
+/// A load is told with who asked for it: a use that had to wait (a miss), a prefetch, or the plan on its own
+/// (a forecast); and with the last signal before the load began and its age.
+#[test]
+fn a_load_is_told_with_who_asked_for_it() {
+    let (off, facts) = observed(Fake::new(1, 1 << 30), 3);
+    let mut n = off.notifier();
+    n.notify(Event::Signal(5));
+    drop(n.wait(0, 0).unwrap());
+    n.prefetch(1);
+    assert!(until(|| off.resident(1)));
+    n.notify(Event::Next { unit: 2, in_s: 0.0 });
+    assert!(until(|| off.resident(2)));
+    assert!(until(|| facts.lock().unwrap().iter().filter(|f| matches!(f, Fact::Loaded { .. })).count() == 3));
+    let by = |u: usize| facts.lock().unwrap().iter().find_map(|f| match f {
+        Fact::Loaded { unit, by, signal, .. } if *unit == u => Some((*by, *signal)),
+        _ => None,
+    }).unwrap();
+    assert_eq!(by(0).0, By::Use);
+    assert_eq!(by(1).0, By::Prefetch);
+    assert_eq!(by(2).0, By::Plan);
+    assert!(matches!(by(0).1, Some((5, age)) if age < 1.0), "the signal before the load: {:?}", by(0).1);
 }
 
 /// A use names the last signal before it and how long ago it came: whether a signal comes early enough is read
