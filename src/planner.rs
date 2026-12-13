@@ -10,8 +10,9 @@
 //! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`). A use that finds a unit gone after the
 //!    plan sent it away is a miss: the unit's loss weighs 1 + its misses from then on.
 //! 6. The order of a model's blocks (`UnitCfg::head`): a later block is used whenever the first is, its slack after
-//!    it, measured pass by pass. Its chance is the first block's, only max(0, load time − slack) of its load can be
-//!    waited for, and once the first block is used its own use is known (rule 2). How many blocks of a model stay
+//!    it, measured pass by pass. Its chance is the first block's, only max(0, load time · (1 + misses) − slack) can
+//!    be waited for, and once the first block is used its own use is known (rule 2): a block that came late is begun
+//!    earlier, and held once its slack no longer covers it. How many blocks of a model stay
 //!    in memory follows: those whose slack does not cover their load. Loads are taken as independent: two blocks in
 //!    a row that both load on the way wait for each other, which the slack does not count yet.
 //! 5. Cold start: the first unit of a model counts as certain (P = 1) from the model's first use until its gaps are
@@ -459,7 +460,7 @@ impl Planner {
             }
             let load = views[i].load_s;
             if let Some(next) = u.next_at {
-                at(next - load * spare);
+                at(next - views[i].lead() * spare);
             }
             let Some(cost) = price(views, u.cfg.bytes, room, spare).map(|c| c * spare) else { continue };
             let p = (cost + self.rent(i)) / load;

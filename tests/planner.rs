@@ -281,6 +281,39 @@ fn a_unit_switched_off_is_switched_on_and_loaded_by_on() {
     assert_eq!(plan(&mut p, 2.0, BIG).load, vec![0], "on: loads now");
 }
 
+/// 2026-12-13: «первые K блоков могут держаться в памяти, потому что какой-то из них опоздал когда-то». A block
+/// its slack covered was sent away, loaded on the way and came late: a miss. The miss counts inside the slack rule,
+/// as a longer load, load · (1 + misses): the block is begun that much earlier, and the part of that load its slack
+/// does not cover is what it is worth in memory. After two misses a block of 2 s with a slack of 3 s is worth 3 s,
+/// more than the first block, and stays.
+#[test]
+fn a_block_that_came_late_is_begun_earlier_and_then_held() {
+    let mut p = Planner::new(cfg(), vec![unit(true), block()]).unwrap();
+    p.want(0.0, 0, 0);
+    plan(&mut p, 0.0, BIG);
+    p.loaded(0, 2.0);
+    p.loaded(1, 2.0);
+    p.used(3.0, 1, 0);
+    assert_eq!(plan(&mut p, 4.0, -1).unload, vec![1], "its slack of 3 s covers its load of 2 s: it leaves");
+    p.unloaded(1);
+    // pass 1: it is begun load · spare = 3 s ahead, at the start of the pass, and is still late
+    p.want(10.0, 0, 1);
+    assert_eq!(plan(&mut p, 10.0, BIG).load, vec![1]);
+    p.used(13.0, 1, 1);
+    p.loaded(1, 2.0);
+    assert_eq!(p.misses(1), 1);
+    assert_eq!(plan(&mut p, 14.0, -1).unload, vec![1], "2 s · 2 against 3 s: 1 s is not covered, less than the first block's 2 s, it leaves again");
+    p.unloaded(1);
+    // pass 2: late again
+    p.want(20.0, 0, 2);
+    plan(&mut p, 20.0, BIG);
+    p.used(23.0, 1, 2);
+    p.loaded(1, 2.0);
+    assert_eq!(p.misses(1), 2);
+    let out = plan(&mut p, 24.0, -1);
+    assert_eq!(out.unload, vec![0], "2 s · 3 against 3 s: 3 s are not covered, the block is worth more than the first");
+}
+
 const GIB: usize = 1 << 30;
 
 fn regular(rent: f64, first: bool) -> Planner {
