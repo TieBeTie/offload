@@ -3,7 +3,7 @@
 
 use offload::chance::GapsCfg;
 use offload::planner::{PlanCfg, UnitCfg};
-use offload::run::{Backend, Event, Offload, RunCfg};
+use offload::run::{Backend, Event, Fact, Offload, RunCfg, Why};
 use offload::stats::Estimate;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -235,4 +235,80 @@ fn units_only_used_never_take_more_than_the_room() {
     assert_eq!((0..6).filter(|&u| off.resident(u)).count(), 2, "the room is used");
     // each may be tried once, to measure its load
     assert!(fake.loads().len() <= 9, "swapped in turn: {:?}", fake.loads());
+}
+
+fn observed(fake: Arc<Fake>, n: usize) -> (Offload, Arc<Mutex<Vec<Fact>>>) {
+    let facts = Arc::new(Mutex::new(Vec::new()));
+    let f = facts.clone();
+    let off = Offload::start_observed(cfg(), units(n), fake, Arc::new(move |fact| f.lock().unwrap().push(fact))).unwrap();
+    (off, facts)
+}
+
+fn until(what: impl Fn() -> bool) -> bool {
+    let t = Instant::now();
+    while !what() && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    what()
+}
+
+/// Whoever measures the scheduler is told each load with its time and each use with its wait: the first use of a
+/// unit not in memory waited for its load, the second found it there.
+#[test]
+fn the_observer_is_told_each_load_and_how_long_each_use_waited() {
+    let (off, facts) = observed(Fake::new(40, 1 << 30), 1);
+    let mut n = off.notifier();
+    drop(n.wait(0, 7).unwrap());
+    drop(n.wait(0, 8).unwrap());
+    let facts = facts.lock().unwrap().clone();
+    let loads: Vec<_> = facts.iter().filter_map(|f| if let Fact::Loaded { unit, took_s, .. } = f { Some((*unit, *took_s)) } else { None }).collect();
+    assert_eq!(loads.len(), 1, "{facts:?}");
+    assert!(loads[0].0 == 0 && loads[0].1 >= 0.04, "{loads:?}");
+    let uses: Vec<_> = facts.iter().filter_map(|f| if let Fact::Used { unit: 0, batch, ready, wait_s, .. } = f { Some((*batch, *ready, *wait_s)) } else { None }).collect();
+    assert_eq!(uses.len(), 2, "{facts:?}");
+    assert!(uses[0].0 == 7 && !uses[0].1 && uses[0].2 >= 0.04, "the cold use waited for the load: {uses:?}");
+    assert!(uses[1].0 == 8 && uses[1].1 && uses[1].2 < 0.02, "the second found it in memory: {uses:?}");
+}
+
+/// A use names the last signal before it and how long ago it came: whether a signal comes early enough is read
+/// from this.
+#[test]
+fn a_use_names_the_signal_before_it_and_its_age() {
+    let (off, facts) = observed(Fake::new(1, 1 << 30), 1);
+    let mut n = off.notifier();
+    drop(n.wait(0, 0).unwrap());
+    n.notify(Event::Signal(5));
+    std::thread::sleep(Duration::from_millis(60));
+    drop(n.wait(0, 1).unwrap());
+    let facts = facts.lock().unwrap().clone();
+    let signals: Vec<_> = facts.iter().filter_map(|f| if let Fact::Used { signal, .. } = f { Some(*signal) } else { None }).collect();
+    assert_eq!(signals[0], None, "no signal before the first use");
+    let (kind, age) = signals[1].expect("the signal before the second use");
+    assert!(kind == 5 && (0.06..1.0).contains(&age), "{kind} {age}");
+}
+
+/// Each unload comes with its reason and the room of the unit's pool: switched off, or memory short.
+#[test]
+fn an_unload_is_told_with_its_reason() {
+    let fake = Fake::new(1, 1 << 30);
+    let (off, facts) = observed(fake.clone(), 2);
+    let mut n = off.notifier();
+    drop(n.wait(0, 0).unwrap());
+    drop(n.wait(1, 0).unwrap());
+    n.notify(Event::Off { unit: 0 });
+    assert!(until(|| !off.resident(0)));
+    fake.room.store(-1, Ordering::SeqCst);
+    assert!(until(|| !off.resident(1)));
+    let left: Vec<_> = facts.lock().unwrap().iter().filter_map(|f| if let Fact::Unloaded { unit, why, headroom } = f { Some((*unit, *why, *headroom)) } else { None }).collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left[0].0 == 0 && left[0].1 == Why::Off && left[0].2 > 0, "{left:?}");
+    assert!(left[1].0 == 1 && left[1].1 == Why::Short && left[1].2 < 0, "{left:?}");
+}
+
+#[test]
+fn a_failed_load_is_told() {
+    let fake = Arc::new(Fake { load_ms: 5, room: AtomicIsize::new(1 << 30), loads: Mutex::new(vec![]), readies: AtomicUsize::new(0), broken: Some(0) });
+    let (off, facts) = observed(fake, 1);
+    assert!(off.notifier().wait(0, 0).is_err());
+    assert!(facts.lock().unwrap().iter().any(|f| matches!(f, Fact::Failed { unit: 0, .. })));
 }

@@ -46,6 +46,33 @@ pub enum Event {
     On { unit: usize },
 }
 
+/// Why a unit left the memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// switched off (`Event::Off`)
+    Off,
+    /// its pool was below its reserve
+    Short,
+    /// the plan: keeping it was worth less than its memory (the rent, or a unit due sooner)
+    Plan,
+}
+
+/// What the scheduler did, for whoever measures it (`Offload::start_observed`). Times in seconds, `headroom` is the
+/// room of the unit's pool above its reserve in bytes, read in the round of the fact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fact {
+    /// a load ended, `took_s` on its loader thread
+    Loaded { unit: usize, took_s: f64, headroom: isize },
+    Failed { unit: usize, took_s: f64 },
+    Unloaded { unit: usize, why: Why, headroom: isize },
+    /// a `wait` returned: whether the unit was in memory when asked for, how long the use waited, and the last
+    /// signal before it with its age (a signal that comes too late to load the unit shows here)
+    Used { unit: usize, batch: u64, ready: bool, wait_s: f64, signal: Option<(u32, f64)> },
+}
+
+/// Told on the scheduler's thread (loads, unloads) and on the user's inside `wait` (uses): it must not block.
+pub type Observe = Arc<dyn Fn(Fact) + Send + Sync>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCfg {
     pub plan: PlanCfg,
@@ -116,9 +143,18 @@ struct Shared {
     scheduler: OnceLock<Thread>,
     ring: usize,
     pools: usize,
+    observe: Option<Observe>,
+    /// the last signal: its kind and when it was sent
+    signal: Mutex<Option<(u32, Instant)>>,
 }
 
 impl Shared {
+    fn tell(&self, fact: Fact) {
+        if let Some(observe) = &self.observe {
+            observe(fact);
+        }
+    }
+
     fn wake(&self) {
         if let Some(t) = self.scheduler.get() {
             t.unpark();
@@ -152,8 +188,18 @@ impl std::fmt::Debug for Shared {
 
 impl Offload {
     pub fn start<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>) -> Result<Self, String> {
+        Self::run(cfg, units, backend, None)
+    }
+
+    /// `start`, and `observe` is told each load, unload and use (`Fact`).
+    pub fn start_observed<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>, observe: Observe) -> Result<Self, String> {
+        Self::run(cfg, units, backend, Some(observe))
+    }
+
+    fn run<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>, observe: Option<Observe>) -> Result<Self, String> {
         cfg.validate()?;
         let pools = units.iter().map(|u| u.pool + 1).max().unwrap_or(0);
+        let pool_of: Vec<usize> = units.iter().map(|u| u.pool).collect();
         let planner = Planner::new(cfg.plan.clone(), units)?;
         let shared = Arc::new(Shared {
             slots: (0..planner.units()).map(|_| Slot::default()).collect(),
@@ -165,6 +211,8 @@ impl Offload {
             scheduler: OnceLock::new(),
             ring: cfg.ring,
             pools,
+            observe,
+            signal: Mutex::new(None),
         });
         let (jobs, job_rx) = channel::<usize>();
         let (done, done_rx) = channel::<(usize, Result<(), String>, f64)>();
@@ -179,7 +227,7 @@ impl Offload {
         let s = shared.clone();
         let thread = std::thread::Builder::new()
             .name("offload-scheduler".into())
-            .spawn(move || schedule(s, planner, cfg, jobs, done_rx))
+            .spawn(move || schedule(s, planner, cfg, pool_of, jobs, done_rx))
             .map_err(|e| e.to_string())?;
         let _ = shared.scheduler.set(thread.thread().clone());
         Ok(Self { shared, thread: Some(thread) })
@@ -230,7 +278,11 @@ impl Notifier {
     }
 
     pub fn notify(&mut self, event: Event) {
-        self.push(Msg::Event(event, Instant::now()));
+        let now = Instant::now();
+        if let (Event::Signal(kind), true) = (event, self.shared.observe.is_some()) {
+            *self.shared.signal.lock().unwrap() = Some((kind, now));
+        }
+        self.push(Msg::Event(event, now));
     }
 
     /// A use of `units` together by `batch`, which does without those not in memory (the blocks of one model, which it
@@ -253,7 +305,9 @@ impl Notifier {
         let seen = slot.outcomes.load(SeqCst);
         slot.busy.fetch_add(1, SeqCst);
         let guard = Guard { shared: self.shared.clone(), unit };
-        self.push(Msg::Want { unit, batch, at: Instant::now() });
+        let asked = Instant::now();
+        let was_ready = slot.state.load(SeqCst) == READY;
+        self.push(Msg::Want { unit, batch, at: asked });
         let ready = |s: u8| s == READY || (s == FAILED && slot.outcomes.load(SeqCst) > seen);
         if !ready(slot.state.load(SeqCst)) {
             let mut g = slot.lock.lock().unwrap();
@@ -265,6 +319,10 @@ impl Notifier {
             return Err(slot.error.lock().unwrap().clone().unwrap_or_default());
         }
         self.shared.backend.ready(unit)?;
+        if self.shared.observe.is_some() {
+            let signal = self.shared.signal.lock().unwrap().map(|(kind, at)| (kind, asked.saturating_duration_since(at).as_secs_f64()));
+            self.shared.tell(Fact::Used { unit, batch, ready: was_ready, wait_s: asked.elapsed().as_secs_f64(), signal });
+        }
         Ok(guard)
     }
 }
@@ -299,6 +357,7 @@ fn schedule(
     shared: Arc<Shared>,
     mut planner: Planner,
     cfg: RunCfg,
+    pool_of: Vec<usize>,
     jobs: Sender<usize>,
     done: Receiver<(usize, Result<(), String>, f64)>,
 ) {
@@ -311,6 +370,8 @@ fn schedule(
     let mut next_poll = Instant::now();
     // no activity yet: nothing to spin for at the start
     let mut active = Instant::now().checked_sub(spin).unwrap_or_else(Instant::now);
+    let mut off = vec![false; pool_of.len()];
+    let room = |unit: usize| shared.backend.headroom(pool_of[unit]);
     while !shared.stop.load(SeqCst) {
         shared.rounds.fetch_add(1, SeqCst);
         if shared.has_fresh.swap(false, SeqCst) {
@@ -323,10 +384,19 @@ fn schedule(
                 match msg {
                     Msg::Event(Event::Signal(kind), t) => planner.signal(secs(t), kind),
                     Msg::Event(Event::Next { unit, in_s }, t) if unit < planner.units() => planner.next(secs(t), unit, in_s),
-                    Msg::Event(Event::Off { unit }, _) if unit < planner.units() => planner.off(unit),
-                    Msg::Event(Event::On { unit }, t) if unit < planner.units() => planner.on(secs(t), unit),
+                    Msg::Event(Event::Off { unit }, _) if unit < planner.units() => {
+                        off[unit] = true;
+                        planner.off(unit)
+                    }
+                    Msg::Event(Event::On { unit }, t) if unit < planner.units() => {
+                        off[unit] = false;
+                        planner.on(secs(t), unit)
+                    }
                     Msg::Event(Event::Next { .. } | Event::Off { .. } | Event::On { .. }, _) => {}
-                    Msg::Want { unit, batch, at } => planner.want(secs(at), unit, batch),
+                    Msg::Want { unit, batch, at } => {
+                        off[unit] = false;
+                        planner.want(secs(at), unit, batch)
+                    }
                     Msg::Used { units, batch, at } => {
                         units.iter().filter(|&&u| u < shared.slots.len()).for_each(|&u| planner.used(secs(at), u, batch));
                     }
@@ -341,12 +411,16 @@ fn schedule(
                     planner.loaded(unit, took);
                     slot.outcomes.fetch_add(1, SeqCst);
                     slot.set(READY);
+                    if shared.observe.is_some() {
+                        shared.tell(Fact::Loaded { unit, took_s: took, headroom: room(unit) });
+                    }
                 }
                 Err(e) => {
                     planner.failed(unit);
                     *slot.error.lock().unwrap() = Some(e);
                     slot.outcomes.fetch_add(1, SeqCst);
                     slot.set(FAILED);
+                    shared.tell(Fact::Failed { unit, took_s: took });
                 }
             }
         }
@@ -364,6 +438,9 @@ fn schedule(
                 if evicting && slot.busy.load(SeqCst) == 0 {
                     shared.backend.unload(u);
                     slot.set(UNLOADED);
+                    let before = headroom[pool_of[u]];
+                    let why = if off[u] { Why::Off } else if before < 0 { Why::Short } else { Why::Plan };
+                    shared.tell(Fact::Unloaded { unit: u, why, headroom: before });
                 } else {
                     if evicting {
                         slot.set(READY);
