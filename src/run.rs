@@ -68,6 +68,8 @@ pub enum Fact {
     /// a `wait` returned: whether the unit was in memory when asked for, how long the use waited, and the last
     /// signal before it with its age (a signal that comes too late to load the unit shows here)
     Used { unit: usize, batch: u64, ready: bool, wait_s: f64, signal: Option<(u32, f64)> },
+    /// the guard of a use was dropped after holding the unit `held_s`
+    Released { unit: usize, held_s: f64 },
 }
 
 /// Told on the scheduler's thread (loads, unloads) and on the user's inside `wait` (uses): it must not block.
@@ -178,6 +180,8 @@ pub struct Notifier {
 pub struct Guard {
     shared: Arc<Shared>,
     unit: usize,
+    /// when the use got the unit, None while it waits for it or when nobody observes
+    since: Option<Instant>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -304,7 +308,7 @@ impl Notifier {
         let slot = shared.slots.get(unit).ok_or_else(|| format!("no unit {unit}"))?;
         let seen = slot.outcomes.load(SeqCst);
         slot.busy.fetch_add(1, SeqCst);
-        let guard = Guard { shared: self.shared.clone(), unit };
+        let mut guard = Guard { shared: self.shared.clone(), unit, since: None };
         let asked = Instant::now();
         let was_ready = slot.state.load(SeqCst) == READY;
         self.push(Msg::Want { unit, batch, at: asked });
@@ -322,6 +326,7 @@ impl Notifier {
         if self.shared.observe.is_some() {
             let signal = self.shared.signal.lock().unwrap().map(|(kind, at)| (kind, asked.saturating_duration_since(at).as_secs_f64()));
             self.shared.tell(Fact::Used { unit, batch, ready: was_ready, wait_s: asked.elapsed().as_secs_f64(), signal });
+            guard.since = Some(Instant::now());
         }
         Ok(guard)
     }
@@ -337,6 +342,9 @@ impl Drop for Guard {
     fn drop(&mut self) {
         self.shared.slots[self.unit].busy.fetch_sub(1, SeqCst);
         self.shared.wake();
+        if let Some(since) = self.since {
+            self.shared.tell(Fact::Released { unit: self.unit, held_s: since.elapsed().as_secs_f64() });
+        }
     }
 }
 

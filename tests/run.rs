@@ -312,3 +312,17 @@ fn a_failed_load_is_told() {
     assert!(off.notifier().wait(0, 0).is_err());
     assert!(facts.lock().unwrap().iter().any(|f| matches!(f, Fact::Failed { unit: 0, .. })));
 }
+
+/// The end of a use is told with how long the unit was held: the time a unit lies in memory unused is the time it
+/// was there less these.
+#[test]
+fn the_end_of_a_use_is_told_with_the_time_it_held_the_unit() {
+    let (off, facts) = observed(Fake::new(1, 1 << 30), 1);
+    let mut n = off.notifier();
+    let guard = n.wait(0, 3).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!facts.lock().unwrap().iter().any(|f| matches!(f, Fact::Released { .. })), "still held");
+    drop(guard);
+    let held: Vec<_> = facts.lock().unwrap().iter().filter_map(|f| if let Fact::Released { unit: 0, held_s } = f { Some(*held_s) } else { None }).collect();
+    assert!(held.len() == 1 && (0.05..1.0).contains(&held[0]), "{held:?}");
+}
