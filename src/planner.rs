@@ -7,7 +7,13 @@
 //! 3. A root without such an order loads when P(used within its load time) · load time beats the price of the memory
 //!    it would hold (`policy::price`). The chance is the larger of its own pauses' and of every signal's (start of
 //!    speech, end of token) that is still open: the delays from a signal to the unit's next use are gaps of their own.
-//! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`).
+//! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`). A use that finds a unit gone after the
+//!    plan sent it away is a miss: the unit's loss weighs 1 + its misses from then on.
+//! 6. The order of a model's blocks (`UnitCfg::head`): a later block is used whenever the first is, its slack after
+//!    it, measured pass by pass. Its chance is the first block's, only max(0, load time − slack) of its load can be
+//!    waited for, and once the first block is used its own use is known (rule 2). How many blocks of a model stay
+//!    in memory follows: those whose slack does not cover their load. Loads are taken as independent: two blocks in
+//!    a row that both load on the way wait for each other, which the slack does not count yet.
 //! 5. Cold start: the first unit of a model counts as certain (P = 1) from the model's first use until its gaps are
 //!    warm.
 
@@ -65,6 +71,10 @@ pub struct UnitCfg {
     pub bytes: usize,
     pub first: bool,
     pub pool: usize,
+    /// the first block of this unit's model, when it is a later block of it: it is used after that one in every
+    /// pass, and how long after is measured (its slack). None: a model of its own, or the first block
+    #[serde(default)]
+    pub head: Option<usize>,
 }
 
 /// What to do now, and when to look again (absolute time, None: only on an event).
@@ -97,6 +107,10 @@ struct Unit {
     off: bool,
     /// the plan sent it away (memory short, or below its rent) and it has not been in memory since
     sent_away: bool,
+    /// a first block: when its pass (batch) began
+    pass: Option<(f64, u64)>,
+    /// a later block: how long after its pass began it was used, pass by pass
+    slack: Series,
     /// uses that found it gone after the plan sent it away: its loss weighs 1 + misses, the multiplier of the
     /// constraint "no miss", raised by one at each
     misses: u32,
@@ -110,6 +124,9 @@ pub struct Planner {
 impl Planner {
     pub fn new(cfg: PlanCfg, units: Vec<UnitCfg>) -> Result<Self, String> {
         cfg.validate()?;
+        if let Some(i) = (0..units.len()).find(|&i| units[i].head.is_some_and(|h| h == i || units.get(h).is_none_or(|u| u.head.is_some()))) {
+            return Err(format!("unit {i}: its head must be another unit that is the first block of a model"));
+        }
         let units = units
             .into_iter()
             .map(|u| Unit {
@@ -125,6 +142,8 @@ impl Planner {
                 wanted: false,
                 off: false,
                 sent_away: false,
+                pass: None,
+                slack: Series::new(cfg.load_window, cfg.load_estimate),
                 misses: 0,
             })
             .collect();
@@ -134,6 +153,10 @@ impl Planner {
     /// A use at `now` by batch `batch`: the pieces of one batch (a phrase, a pass of blocks) are one use, the gap runs
     /// from the last use of a batch to the first of the next. It closes every open signal and the known next use.
     pub fn used(&mut self, now: f64, unit: usize, batch: u64) {
+        let new_pass = self.units[unit].last.is_none_or(|(_, b)| b != batch);
+        if new_pass {
+            self.placed(now, unit, batch);
+        }
         let u = &mut self.units[unit];
         // a miss of the plan: it sent the unit away and here it is needed, counted once
         if std::mem::take(&mut u.sent_away) && !u.loaded {
@@ -151,6 +174,27 @@ impl Planner {
             }
         }
         u.next_at = None;
+    }
+
+    /// The order of a model's blocks, at the first use of `unit` in a pass. A first block: the pass begins, and each
+    /// later block is used its slack from now, a known use. A later block: its slack is measured from the beginning
+    /// of this pass.
+    fn placed(&mut self, now: f64, unit: usize, batch: u64) {
+        match self.units[unit].cfg.head {
+            None => {
+                self.units[unit].pass = Some((now, batch));
+                for u in self.units.iter_mut().filter(|u| u.cfg.head == Some(unit) && !u.off) {
+                    if let Some(slack) = u.slack.estimate() {
+                        u.next_at = Some(now + slack);
+                    }
+                }
+            }
+            Some(head) => {
+                if let Some((began, _)) = self.units[head].pass.filter(|&(_, b)| b == batch) {
+                    self.units[unit].slack.observe(now - began);
+                }
+            }
+        }
     }
 
     /// A use that needs the unit resident: it loads whatever it costs.
@@ -229,6 +273,12 @@ impl Planner {
         self.units[unit].signals.get(&kind).map_or(0, |s| s.delays.len())
     }
 
+    /// How long after its model's first block the unit is used, s: 0 for a first block or before a pass is measured.
+    pub fn slack(&self, unit: usize) -> f64 {
+        let u = &self.units[unit];
+        u.cfg.head.and(u.slack.estimate()).unwrap_or(0.0)
+    }
+
     /// The misses of the unit the plan caused: what they add to the weight of its loss.
     pub fn misses(&self, unit: usize) -> u32 {
         self.units[unit].misses
@@ -262,6 +312,10 @@ impl Planner {
         if self.cold(i) {
             return 1.0;
         }
+        // a later block is used whenever its model is: the first block's chance
+        if let Some(head) = u.cfg.head {
+            return self.chance(now, head);
+        }
         let t = self.load_s(i);
         let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
         u.signals.values().filter_map(|s| s.open.map(|at| s.delays.within(now - at, t))).fold(own, f64::max)
@@ -279,6 +333,7 @@ impl Planner {
                     next_s: u.next_at.map(|at| at - now),
                     p: self.chance(now, i),
                     weight: 1.0 + u.misses as f64,
+                    slack: self.slack(i),
                 }
             })
             .collect()

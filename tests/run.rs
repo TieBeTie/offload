@@ -68,7 +68,7 @@ fn cfg() -> RunCfg {
 }
 
 fn units(n: usize) -> Vec<UnitCfg> {
-    (0..n).map(|_| UnitCfg { bytes: BYTES, first: false, pool: 0 }).collect()
+    (0..n).map(|_| UnitCfg { bytes: BYTES, first: false, pool: 0, head: None }).collect()
 }
 
 #[test]
