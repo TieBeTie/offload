@@ -248,11 +248,12 @@ impl Offload {
 
     /// A ring of this thread's own into the scheduler.
     pub fn notifier(&self) -> Notifier {
-        let (ring, rx) = RingBuffer::new(self.shared.ring);
-        self.shared.fresh.lock().unwrap().push(rx);
-        self.shared.has_fresh.store(true, SeqCst);
-        self.shared.wake();
-        Notifier { ring, shared: self.shared.clone() }
+        Notifier::new(&self.shared)
+    }
+
+    /// The holds of this scheduler's units (keep.rs).
+    pub fn keeps(&self) -> crate::keep::Keeps {
+        crate::keep::Keeps::new(self.notifier(), self.shared.slots.len())
     }
 
     pub fn resident(&self, unit: usize) -> bool {
@@ -276,6 +277,19 @@ impl Drop for Offload {
 }
 
 impl Notifier {
+    fn new(shared: &Arc<Shared>) -> Self {
+        let (ring, rx) = RingBuffer::new(shared.ring);
+        shared.fresh.lock().unwrap().push(rx);
+        shared.has_fresh.store(true, SeqCst);
+        shared.wake();
+        Notifier { ring, shared: shared.clone() }
+    }
+
+    /// Another ring into the same scheduler, for another thread.
+    pub fn fork(&self) -> Notifier {
+        Notifier::new(&self.shared)
+    }
+
     fn push(&mut self, mut msg: Msg) {
         loop {
             match self.ring.push(msg) {
