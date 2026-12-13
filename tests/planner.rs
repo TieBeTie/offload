@@ -15,6 +15,7 @@ fn cfg() -> PlanCfg {
         default_load_s: 2.0,
         spare: 1.5,
         rent_s_per_gib: vec![],
+        miss_step: 0.0,
     }
 }
 
@@ -188,6 +189,42 @@ fn a_pool_with_no_headroom_given_decides_nothing() {
     let mut p = Planner::new(cfg(), vec![card]).unwrap();
     p.want(0.0, 0, 0);
     assert!(p.plan(0.0, &[BIG]).load.is_empty(), "pool 1 has no headroom given: nothing is decided for it");
+}
+
+/// 2026-12-13: a miss is the error that must not repeat. A unit the plan sent away and that was then needed pays
+/// for it: its loss weighs more by `miss_step` for each such miss, so of two equal units the one that was missed
+/// stays and the other leaves. A unit switched off by its user and wanted again is no miss of the plan.
+#[test]
+fn a_unit_missed_after_the_plan_sent_it_away_is_the_last_to_leave() {
+    let two = |step: f64| {
+        let mut p = Planner::new(PlanCfg { miss_step: step, ..cfg() }, vec![unit(true), unit(true)]).unwrap();
+        p.want(0.0, 0, 0);
+        p.want(0.0, 1, 0);
+        assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0, 1]);
+        p.loaded(0, 1.0);
+        p.loaded(1, 1.0);
+        assert_eq!(plan(&mut p, 1.0, -1).unload, vec![0], "short, equal units: the first leaves");
+        p.want(2.0, 0, 1);
+        assert_eq!(plan(&mut p, 2.0, BIG).load, vec![0], "needed again: a miss");
+        p.loaded(0, 1.0);
+        p
+    };
+    let mut p = two(1.0);
+    assert_eq!((p.penalty(0), p.penalty(1)), (1.0, 0.0));
+    assert_eq!(plan(&mut p, 3.0, -1).unload, vec![1], "the one that was missed stays, the other leaves");
+    let mut none = two(0.0);
+    assert_eq!(none.penalty(0), 0.0);
+    assert_eq!(plan(&mut none, 3.0, -1).unload, vec![0], "no step: as before");
+
+    let mut off = Planner::new(PlanCfg { miss_step: 1.0, ..cfg() }, vec![unit(true)]).unwrap();
+    off.want(0.0, 0, 0);
+    plan(&mut off, 0.0, BIG);
+    off.loaded(0, 1.0);
+    off.off(0);
+    assert_eq!(plan(&mut off, 1.0, BIG).unload, vec![0]);
+    off.want(2.0, 0, 1);
+    assert_eq!(off.penalty(0), 0.0, "switched off by its user: not a miss of the plan");
+    assert!(Planner::new(PlanCfg { miss_step: -1.0, ..cfg() }, vec![]).is_err());
 }
 
 /// A unit switched off (F9) leaves as soon as it is not in use, is never preloaded, and a use switches it on again.
