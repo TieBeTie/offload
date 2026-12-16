@@ -4,7 +4,7 @@
 
 In general, can the next use of a network be predicted well enough to load it in advance?
 
-On three models, yes: against Diffusers model offload at about the same peak video memory they answer
+On three models, yes. Against Diffusers model offload at about the same peak video memory they answer
 
 ```math
 \underbrace{3.5\times}_{\text{SD-Turbo}}\qquad\underbrace{1.5\times}_{\text{Whisper small}}\qquad\underbrace{2.8\times}_{\text{BLIP base}}\qquad\text{faster.}
@@ -12,7 +12,7 @@ On three models, yes: against Diffusers model offload at about the same peak vid
 
 ![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
 
-The three share one card: [the measurement](docs/benchmark.md).
+The three share one card, see [the measurement](docs/benchmark.md).
 
 ## Goal
 
@@ -31,18 +31,18 @@ The order of the uses is not known in advance, so the library predicts the next 
 
 ```math
 \begin{aligned}
-&\Delta t_{\rm load}(r)\sim\Delta t_{\rm compute}(r):\ 56\sim36\ \mathrm{ms},\ 177\sim233\ \mathrm{ms}&&\text{A network is loaded in about as long as it is computed,}\\
+&\Delta t_{\rm load}(r)\sim\Delta t_{\rm compute}(r),\quad 56\sim36\ \mathrm{ms},\ 177\sim233\ \mathrm{ms}&&\text{A network is loaded in about as long as it is computed,}\\
 &\Delta t_{\rm decide}\ll\Delta t_{\rm load}(r)&&\text{so a decision must cost far less than a load.}\\
-&\Delta t_{\rm plan}=3.9\ \mu\mathrm s&&\text{One plan of the rules takes microseconds:}\\
-&P(r)\ \text{is counted, not inferred}&&\text{a network may replace it only if it is as cheap.}
+&\Delta t_{\rm plan}=3.9\ \mu\mathrm s&&\text{One plan of the rules takes microseconds,}\\
+&P(r)\ \text{is counted, not inferred}&&\text{so a network may replace it only if it is as cheap.}
 \end{aligned}
 ```
 
-Measured on the text encoder and UNet of SD-Turbo, the plan for 3 resources; no learned predictor was compared.
+Measured on the text encoder and UNet of SD-Turbo, the plan for 3 resources. No learned predictor was compared.
 
 ## Model
 
-Consider the resources of several networks: a block of weights, a graph, a whole model.
+Consider the resources of several networks. A resource is a block of weights, a graph or a whole model.
 
 ```math
 \underbrace{\mathcal R}_{\text{resources}},\qquad
@@ -79,10 +79,10 @@ Here $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted, and $`\Delta
 | <span class="wan-offload-methods">Method / source</span> | Context → computation | Idea |
 | :--- | :--- | :--- |
 | **Forecast**<br>[chance.rs](src/chance.rs) | $`\displaystyle\begin{aligned}&\text{Consider the gaps }g_i\text{ and the load }\Delta t_{\rm load}(r).\\&\underbrace{\text{hold for a set time}}_{\text{was}}\ \mapsto\ \underbrace{P(r)}_{\text{now}}\end{aligned}`$ | No constant says how long a network stays. The history of its uses does. |
-| **Preload**<br>[planner.rs](src/planner.rs) | $`\displaystyle L(r)\gt \mathrm{price}\bigl(B(r)\bigr)\ \Rightarrow\ \mathrm{acquire}(r)`$ | The price is the loss of what would have to leave; memory with room costs nothing. |
+| **Preload**<br>[planner.rs](src/planner.rs) | $`\displaystyle L(r)\gt \mathrm{price}\bigl(B(r)\bigr)\ \Rightarrow\ \mathrm{acquire}(r)`$ | The price is the loss of what would have to leave. Memory with room costs nothing. |
 | **Eviction**<br>[policy.rs](src/policy.rs) | $`\displaystyle\mathrm{evict}=\arg\min_{E:\ \sum_{r\in E}B(r)\ge\mathrm{need}}\ \sum_{r\in E}L(r)`$ | Taken by the least $`L(r)/B(r)`$, then what the others make needless stays. Among equals the farthest next use leaves first. |
 | **Order**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{use}(r)\ \mapsto\ \mathrm{signal\ to\ every}\ r'\ne r`$ | The delay from the use of one resource to the use of another is learned as any signal's. |
-| **Miss**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{miss}(r)\mapsto\mathrm{miss}(r)+1`$ | A miss must not repeat: the resource leaves later and is loaded earlier. |
+| **Miss**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{miss}(r)\mapsto\mathrm{miss}(r)+1`$ | A miss must not repeat, so the resource leaves later and is loaded earlier. |
 | **Copy**<br>[cuda.rs](src/cuda.rs) | $`\displaystyle\underbrace{\text{pinned RAM}}_{\text{copy stream}}\xrightarrow{\text{event}}\underbrace{\mathrm{VRAM}}_{\text{compute stream waits}}`$ | The host never blocks on a copy. Feature `cuda`. |
 
 ## Others
@@ -103,11 +103,11 @@ n.notify(Event::Signal(SPEECH_STARTED));
 let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
 ```
 
-The library is Rust; a Python binding exists only for the comparison with Diffusers, in [bench/python/](bench/python).
+The library is Rust. A Python binding exists only for the comparison with Diffusers, in [bench/python/](bench/python).
 
 ## Limits
 
 - The bundled device backend is CUDA only.
 - One card, one run of each mode in the measurement above.
-- Below the size of the largest network the budget cannot be held: the peak is that network.
-- Used in one application so far (Daimo); the API may change.
+- Below the size of the largest network the budget cannot be held, the peak is that network.
+- Used in one application so far (Daimo). The API may change.
