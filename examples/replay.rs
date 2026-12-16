@@ -37,6 +37,8 @@ pub struct Outcome {
     pub requests: usize,
     /// the wait of each unit's uses, and how many of them waited
     pub by_unit: Vec<(f64, u32, u32)>,
+    /// the wait of each request, s
+    pub by_request: Vec<f64>,
 }
 
 pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
@@ -45,7 +47,7 @@ pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
     let mut rng = Rng(7);
     let mode = std::env::var("SIGNALS").unwrap_or_default();
     let (mut resident, mut loading, mut used_since) = (vec![false; n], vec![None::<f64>; n], vec![true; n]);
-    let mut out = Outcome { wait_s: 0.0, loads: 0, unused: 0, while_busy: 0, requests: REQUESTS, by_unit: vec![(0.0, 0, 0); n] };
+    let mut out = Outcome { wait_s: 0.0, loads: 0, unused: 0, while_busy: 0, requests: REQUESTS, by_unit: vec![(0.0, 0, 0); n], by_request: vec![0.0; REQUESTS] };
     let mut now = 0.0f64;
     let mut busy_until = 0.0f64;
     // one step of the world at `now`: loads that ended, then the plan
@@ -148,6 +150,7 @@ pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
             }
             out.wait_s += now - asked;
             out.by_unit[u].0 += now - asked;
+            out.by_request[batch] += now - asked;
             out.by_unit[u].1 += (now > asked) as u32;
             out.by_unit[u].2 += 1;
             advance!(now + UNITS[u].3);
@@ -183,6 +186,10 @@ fn main() {
         let o = run(b, PlanCfg { load_cost, stay, ..cfg() });
         let per = |x: u32| x as f64 / o.requests as f64;
         println!("| {b} | {:.1} | {:.2} | {:.2} | {:.2} |", o.wait_s / o.requests as f64 * 1e3, per(o.loads), per(o.unused), per(o.while_busy));
+        if std::env::var("BY_TIME").is_ok() {
+            let mean = |r: std::ops::Range<usize>| o.by_request[r.clone()].iter().sum::<f64>() / r.len() as f64 * 1e3;
+            println!("    requests 0-19: {:.1} ms, 20-49: {:.1}, 50-99: {:.1}, 100-399: {:.1}", mean(0..20), mean(20..50), mean(50..100), mean(100..400));
+        }
         if std::env::var("BY_UNIT").is_ok() {
             for (u, (wait, waited, uses)) in o.by_unit.iter().enumerate() {
                 println!("    {:<12} uses {uses:>3}, waited {waited:>3}, mean wait of those {:.0} ms", UNITS[u].0, if *waited > 0 { wait / *waited as f64 * 1e3 } else { 0.0 });
