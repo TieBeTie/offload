@@ -1,7 +1,7 @@
 """offload for PyTorch modules: `manage(modules, vram_budget)` keeps as many of them on the card as the budget holds,
 loads the next one ahead from the history of their uses and sends away the one whose absence costs the least.
 
-    with offload_torch.manage(pipe, vram_budget=2 << 30):
+    with predictive_offloading.manage(pipe, vram_budget=2 << 30):
         image = pipe("a fox in the snow", num_inference_steps=1, guidance_scale=0.0).images[0]
 
 A module is one unit. Its weights wait in pinned host memory; a load copies them to the card on a stream of its own,
@@ -10,7 +10,7 @@ on the library's loader thread, and an unload only drops the card's copy: nothin
 import torch
 from accelerate.hooks import ModelHook, add_hook_to_module, remove_hook_from_module
 
-import offload_core
+import predictive_offloading_core
 
 
 def _bytes(module):
@@ -52,7 +52,7 @@ class Managed:
         self.stream = torch.cuda.Stream(self.device) if self.device.type == "cuda" else None
         if max(sizes) > vram_budget:
             raise ValueError(f"the largest module takes {max(sizes)} bytes, the budget is {vram_budget}")
-        self.core = offload_core.Offload([(s, 0) for s in sizes], [vram_budget], self._load, self._unload, **cfg)
+        self.core = predictive_offloading_core.Offload([(s, 0) for s in sizes], [vram_budget], self._load, self._unload, **cfg)
         self.notifier = self.core.notifier()
         for unit, module in enumerate(self.modules):
             add_hook_to_module(module, _Hook(self, unit))

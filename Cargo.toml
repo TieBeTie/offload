@@ -1,5 +1,5 @@
 [package]
-name = "offload"
+name = "predictive-offloading"
 version = "0.1.0"
 edition = "2021"
 description = "What to load, where and when: statistics, lateness, memory admission, the cyclic prefetch pipeline and the event schedule"

@@ -41,8 +41,8 @@ elif args.mode in ("block", "leaf"):
     for name, kind in kinds.items():
         apply_group_offloading(getattr(pipe, name), onload_device=torch.device("cuda"), use_stream=True, **kind)
 else:
-    import offload_torch
-    managed = offload_torch.manage(pipe, vram_budget=int(args.budget * 2**30))
+    import predictive_offloading
+    managed = predictive_offloading.manage(pipe, vram_budget=int(args.budget * 2**30))
 
 # where a request's time goes: each stage from the call of the module to its result on the card
 stages, opened = {}, {}

@@ -2,11 +2,11 @@
 //! on the event recorded after each unit's copy. Runs with `--features cuda` on a machine with a card.
 #![cfg(feature = "cuda")]
 
-use offload::chance::GapsCfg;
-use offload::cuda::{Cuda, CudaCfg};
-use offload::planner::{PlanCfg, UnitCfg};
-use offload::run::{Backend, Offload, RunCfg};
-use offload::stats::Estimate;
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::cuda::{Cuda, CudaCfg};
+use predictive_offloading::planner::{PlanCfg, UnitCfg};
+use predictive_offloading::run::{Backend, Offload, RunCfg};
+use predictive_offloading::stats::Estimate;
 use std::sync::Arc;
 
 const MB: usize = 1 << 20;

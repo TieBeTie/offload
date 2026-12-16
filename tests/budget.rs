@@ -1,4 +1,4 @@
-use offload::budget::{fits, headroom};
+use predictive_offloading::budget::{fits, headroom};
 
 #[test]
 fn reserve_is_of_total_and_existing_allocations_are_not_charged_twice() {
@@ -15,6 +15,6 @@ fn transition_respects_reserve_and_peak_not_final_size() {
 
 #[test]
 fn the_machine_reports_its_memory() {
-    let (total, available) = offload::budget::physical_ram().unwrap();
+    let (total, available) = predictive_offloading::budget::physical_ram().unwrap();
     assert!(total > 0 && available <= total);
 }

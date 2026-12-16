@@ -55,23 +55,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "offload"
-version = "0.1.0"
-dependencies = [
- "rtrb",
- "serde",
- "windows-sys",
-]
-
-[[package]]
-name = "offload-python"
-version = "0.1.0"
-dependencies = [
- "offload",
- "pyo3",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -82,6 +65,23 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "predictive-offloading"
+version = "0.1.0"
+dependencies = [
+ "rtrb",
+ "serde",
+ "windows-sys",
+]
+
+[[package]]
+name = "predictive-offloading-python"
+version = "0.1.0"
+dependencies = [
+ "predictive-offloading",
+ "pyo3",
+]
 
 [[package]]
 name = "proc-macro2"

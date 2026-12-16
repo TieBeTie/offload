@@ -1,16 +1,16 @@
 [package]
-name = "offload-python"
+name = "predictive-offloading-python"
 version = "0.1.0"
 edition = "2021"
 description = "Python binding of offload: units loaded and unloaded by your own callables"
 publish = false
 
 [lib]
-name = "offload_core"
+name = "predictive_offloading_core"
 crate-type = ["cdylib"]
 
 [dependencies]
-offload = { path = ".." }
+predictive-offloading = { path = ".." }
 pyo3 = { version = "0.27", features = ["extension-module", "abi3-py310", "generate-import-lib"] }
 
 [workspace]

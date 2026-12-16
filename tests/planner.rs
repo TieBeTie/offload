@@ -1,9 +1,9 @@
 //! The planner: one rule for every unit of every model. Events in, loads, unloads and the next wake out; the clock
 //! is the caller's, so each scenario is exact.
 
-use offload::chance::GapsCfg;
-use offload::planner::{Plan, PlanCfg, Planner, UnitCfg};
-use offload::stats::Estimate;
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::planner::{Plan, PlanCfg, Planner, UnitCfg};
+use predictive_offloading::stats::Estimate;
 
 const BIG: isize = 1 << 40;
 

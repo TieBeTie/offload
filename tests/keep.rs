@@ -2,10 +2,10 @@
 //! until the program lets it go. One way for every unit, where Daimo had three: a hold of Silero in the voice, a pin
 //! of the recogniser, and for the eye only a prefetch, which held nothing.
 
-use offload::chance::GapsCfg;
-use offload::planner::{PlanCfg, UnitCfg};
-use offload::run::{Backend, Event, Offload, RunCfg};
-use offload::stats::Estimate;
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::planner::{PlanCfg, UnitCfg};
+use predictive_offloading::run::{Backend, Event, Offload, RunCfg};
+use predictive_offloading::stats::Estimate;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

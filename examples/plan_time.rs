@@ -1,9 +1,9 @@
 //! How long one plan takes: the cost of a decision, to set against the load it decides on.
 //!
 //!     cargo run --release --example plan_time
-use offload::chance::GapsCfg;
-use offload::planner::{PlanCfg, Planner, UnitCfg};
-use offload::stats::Estimate;
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::planner::{PlanCfg, Planner, UnitCfg};
+use predictive_offloading::stats::Estimate;
 use std::time::Instant;
 
 fn main() {

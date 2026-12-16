@@ -1,10 +1,10 @@
 //! The running scheduler: notify, prefetch and wait from any number of threads, each with its own ring, a backend
 //! that does the loads. The backend here is a fake that sleeps for its load and counts its memory.
 
-use offload::chance::GapsCfg;
-use offload::planner::{PlanCfg, UnitCfg};
-use offload::run::{Backend, By, Event, Fact, Offload, RunCfg, Why};
-use offload::stats::Estimate;
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::planner::{PlanCfg, UnitCfg};
+use predictive_offloading::run::{Backend, By, Event, Fact, Offload, RunCfg, Why};
+use predictive_offloading::stats::Estimate;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -1,4 +1,4 @@
-use offload::stats::{Batched, Estimate, Series};
+use predictive_offloading::stats::{Batched, Estimate, Series};
 
 #[test]
 fn each_estimate_over_its_window() {

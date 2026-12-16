@@ -1,4 +1,4 @@
-use offload::lateness::Lateness;
+use predictive_offloading::lateness::Lateness;
 
 #[test]
 fn a_wait_over_the_tolerance_is_late() {

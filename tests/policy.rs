@@ -1,7 +1,7 @@
 //! What a unit is worth in memory and what leaves when memory is short. The loss of a unit is the expected wait, in
 //! seconds, its absence would cost: its chance of use within its load time times that load time.
 
-use offload::policy::{evict, loss, price, View};
+use predictive_offloading::policy::{evict, loss, price, View};
 
 const SPARE: f64 = 1.5;
 

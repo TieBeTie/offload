@@ -1,7 +1,7 @@
 //! The chance that a unit is used within a horizon, from a decaying history of gaps between its uses. Reference
 //! values are computed by hand in each test.
 
-use offload::chance::{Gaps, GapsCfg};
+use predictive_offloading::chance::{Gaps, GapsCfg};
 
 fn gaps(half_life: f64, values: &[f64]) -> Gaps {
     let mut g = Gaps::new(GapsCfg { window: 16, half_life, warm_after: 3 });

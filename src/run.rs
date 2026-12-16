@@ -195,7 +195,7 @@ pub struct Guard {
 
 impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("offload::run::Shared")
+        f.write_str("predictive_offloading::run::Shared")
     }
 }
 

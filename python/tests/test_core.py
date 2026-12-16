@@ -1,7 +1,7 @@
 """The binding: units are loaded and unloaded by Python callables on the library's threads, a use waits for its unit
 with the interpreter free for them, and the budget is never passed."""
 import threading, time, unittest
-import offload_core as oc
+import predictive_offloading_core as oc
 
 MB = 1 << 20
 

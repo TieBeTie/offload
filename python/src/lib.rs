@@ -1,10 +1,10 @@
-//! The Python binding: `offload_core.Offload(units, budgets, load, unload)`. Each unit's load and unload are Python
+//! The Python binding: `predictive_offloading_core.Offload(units, budgets, load, unload)`. Each unit's load and unload are Python
 //! callables, called on the library's threads; a pool's headroom is its budget less the bytes of the units in it, so
 //! the scheduler never asks the interpreter for it. A `wait` leaves the interpreter free while it blocks.
-use offload::chance::GapsCfg;
-use offload::planner::{PlanCfg, UnitCfg};
-use offload::run::{Backend, By, Event, Fact, Guard, Notifier, Offload, RunCfg, Why};
-use offload::stats::Estimate;
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::planner::{PlanCfg, UnitCfg};
+use predictive_offloading::run::{Backend, By, Event, Fact, Guard, Notifier, Offload, RunCfg, Why};
+use predictive_offloading::stats::Estimate;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -217,7 +217,7 @@ impl PyGuard {
 }
 
 #[pymodule]
-fn offload_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn predictive_offloading_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOffload>()?;
     m.add_class::<PyNotifier>()?;
     m.add_class::<PyGuard>()?;

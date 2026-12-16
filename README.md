@@ -1,6 +1,6 @@
 <span class="wan-scene-style wan-scene-math wan-scene-grid wan-offloading"></span>
 
-# offload
+# predictive-offloading
 
 Can several networks that do not all fit in video memory answer as fast as if they did?
 
@@ -17,10 +17,10 @@ Can several networks that do not all fit in video memory answer as fast as if th
 | Diffusers: sequential offload | 0.61 | 1.34 | 1.56 |
 | Diffusers: group offload, block | 1.05 | 1.01 | 1.16 |
 | Diffusers: group offload, leaf | 0.61 | 0.74 | 0.95 |
-| **offload**, budget 1.65 GiB | 1.71 | 0.52 | 0.67 |
-| **offload**, budget 1.8 GiB | 2.39 | 0.50 | 0.63 |
-| **offload**, budget 2.3 GiB | 2.40 | 0.37 | 0.47 |
-| **offload**, budget 2.5 GiB | 3.02 | 0.48 | 0.55 |
+| **predictive-offloading**, budget 1.65 GiB | 1.71 | 0.52 | 0.67 |
+| **predictive-offloading**, budget 1.8 GiB | 2.39 | 0.50 | 0.63 |
+| **predictive-offloading**, budget 2.3 GiB | 2.40 | 0.37 | 0.47 |
+| **predictive-offloading**, budget 2.5 GiB | 3.02 | 0.48 | 0.55 |
 
 SD-Turbo fp16, 512×512, 1 step, 30 requests with pauses of 1.5 to 4 s, a signal 1 s before each, the first 5 dropped,
 RTX 4060 Laptop 8 GB, Diffusers 0.35.2. One run of each: [bench/](bench), `python bench/all.py 1.65 1.8 2.3 2.5`.
@@ -62,7 +62,7 @@ resources. It grows faster than their number squared (209 µs for 30, 17.8 ms fo
 ## Use
 
 ```python
-from offload_torch import manage
+from predictive_offloading import manage
 
 m = manage(pipe, vram_budget=1.65 * 2**30)   # a Diffusers pipeline or a dict of modules
 m.signal()                                   # a request is coming: what follows a signal is learned
@@ -76,8 +76,8 @@ n.notify(Event::Signal(SPEECH_STARTED));
 let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
 ```
 
-The Python module is built from [python/](python): `cargo build --release`, then copy `offload_core.dll` to
-`offload_core.pyd` (`.so` on Linux).
+The Python module is built from [python/](python): `cargo build --release`, then copy `predictive_offloading_core.dll` to
+`predictive_offloading_core.pyd` (`.so` on Linux).
 
 ## Model
 

@@ -1,8 +1,8 @@
 //! The owners backend: each unit's load and unload are its owner's (a recognizer's thread, a voice), registered once
 //! after the scheduler starts; each pool's headroom is a function of the program's.
 
-use offload::owners::{Owner, Owners};
-use offload::run::Backend;
+use predictive_offloading::owners::{Owner, Owners};
+use predictive_offloading::run::Backend;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 

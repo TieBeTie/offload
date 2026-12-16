@@ -1,4 +1,4 @@
-use offload::pipeline::{choose, simulate, Candidate, Costs, Producer};
+use predictive_offloading::pipeline::{choose, simulate, Candidate, Costs, Producer};
 
 /// A card: submitting a block takes no time of the submitting thread.
 fn c(read: f64, copy: f64, compute: f64) -> Costs {
