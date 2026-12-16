@@ -5,31 +5,25 @@
 Can several networks that do not all fit in video memory answer as fast as if they did?
 
 ```math
-\underbrace{0.52\ \mathrm s}_{\text{this library}}\quad\text{against}\quad\underbrace{1.67\ \mathrm s}_{\text{Diffusers model offload}}\qquad\text{at}\qquad\underbrace{1.71\ \mathrm{GiB}}_{\text{peak VRAM of both}},\qquad\underbrace{0.48\ \mathrm s}_{\text{all on the card, }3.02\ \mathrm{GiB}}.
+\underbrace{0.57\ \mathrm s}_{\text{this library, }1.87\ \mathrm{GiB}}\quad\text{against}\quad\underbrace{1.95\ \mathrm s}_{\text{Diffusers model offload, }1.71\ \mathrm{GiB}}\qquad\text{for an image, with two more models on the same card.}
 ```
 
-![latency against peak VRAM](bench/results/latency-vs-vram.png)
+![median latency against peak video memory](bench/results/three-models.png)
 
-| Memory manager | Peak VRAM, GiB | Median latency, s | p90, s |
-| :--- | ---: | ---: | ---: |
-| Diffusers: everything on the card | 3.02 | 0.48 | 0.52 |
-| Diffusers: model offload | 1.71 | 1.67 | 1.79 |
-| Diffusers: sequential offload | 0.61 | 1.34 | 1.56 |
-| Diffusers: group offload, block | 1.05 | 1.01 | 1.16 |
-| Diffusers: group offload, leaf | 0.61 | 0.74 | 0.95 |
-| **predictive-offloading**, budget 1.65 GiB | 1.71 | 0.52 | 0.67 |
-| **predictive-offloading**, budget 1.8 GiB | 2.39 | 0.50 | 0.63 |
-| **predictive-offloading**, budget 2.3 GiB | 2.40 | 0.37 | 0.47 |
-| **predictive-offloading**, budget 2.5 GiB | 3.02 | 0.48 | 0.55 |
+| Memory manager | Peak, GiB | Median, s | Image, s | Speech, s | Caption, s |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Diffusers: all on the card | 3.95 | 0.40 | 0.49 | 0.81 | 0.25 |
+| Diffusers: model offload, two models resident | 2.61 | 0.66 | 1.93 | 0.78 | 0.26 |
+| Diffusers: model offload | 1.71 | 0.99 | 1.95 | 1.20 | 0.70 |
+| Diffusers: leaf group offload | 0.61 | 0.77 | 0.79 | 1.18 | 0.65 |
+| **predictive-offloading**, budget 1.65 GiB | 1.87 | 0.48 | 0.57 | 0.85 | 0.26 |
+| **predictive-offloading**, budget 2.0 GiB | 2.39 | 0.53 | 0.63 | 0.85 | 0.26 |
+| **predictive-offloading**, budget 2.6 GiB | 3.03 | 0.33 | 0.30 | 0.70 | 0.26 |
+| **predictive-offloading**, budget 3.0 GiB | 3.54 | 0.30 | 0.29 | 0.80 | 0.25 |
 
-SD-Turbo fp16, 512×512, 1 step, 30 requests with pauses of 1.5 to 4 s, a signal 1 s before each, the first 5 dropped,
-RTX 4060 Laptop 8 GB, Diffusers 0.35.2. One run of each: [bench/](bench), `python bench/all.py 1.65 1.8 2.3 2.5`.
-
-The row at 2.3 GiB is faster than everything on the card. This is not explained: the UNet stage alone took 0.12 s
-against 0.23 s, and no second run was made.
-
-Diffusers' leaf group offload needs less memory (0.61 GiB at 0.74 s): the library trades memory for speed and does
-not beat it on both.
+Three models, 60 requests in a random order, one run of each on an RTX 4060 Laptop: [bench/](bench). The budget counts
+weights, the peak also what is computed. Leaf group offload needs a third of the memory: the library trades memory for
+speed. An image at 2.6 GiB comes faster than with everything on the card, which is not explained.
 
 ## Goal
 
@@ -56,20 +50,8 @@ The library does not solve the problem exactly: it predicts the next use from th
 \end{aligned}
 ```
 
-Text encoder and UNet of the run above; the plan is timed by `cargo run --release --example plan_time` for 3
+Text encoder and UNet of an image model; the plan is timed by `cargo run --release --example plan_time` for 3
 resources. It grows faster than their number squared (209 µs for 30, 17.8 ms for 300). No learned predictor was compared.
-
-## Use
-
-```rust
-let offload = Offload::start(cfg, resources, Arc::new(backend))?; // backend: load, unload, headroom
-let mut n = offload.notifier();                                   // one per thread
-n.notify(Event::Signal(SPEECH_STARTED));
-let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
-```
-
-The library is Rust. The comparison with Diffusers runs through a binding kept with the benchmark,
-[bench/python/](bench/python).
 
 ## Model
 
@@ -126,19 +108,21 @@ long after the first block of its model $`r`$ is used (0 for the first block).
 
 Strata was not measured.
 
-## Observations
+## Use
 
-```math
-\underbrace{\Delta t_{\rm load}(\mathrm{Whisper})=3.7\ \mathrm s\gt 1.1\ \mathrm s,\quad
-\Delta t_{\rm load}(\mathrm{Zoey})=0.7\ \mathrm s\gt 0.1\ \mathrm s}_{\text{Daimo log, 2026-12-13: load against the lead of the signal, 752 and 241 uses}}.
+```rust
+let offload = Offload::start(cfg, resources, Arc::new(backend))?; // backend: load, unload, headroom
+let mut n = offload.notifier();                                   // one per thread
+n.notify(Event::Signal(SPEECH_STARTED));
+let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
 ```
 
-A signal that comes later than the load takes cannot bring a resource back in time, so these two stay resident while
-the microphone is on.
+The library is Rust. The comparison with Diffusers runs through a binding kept with the benchmark,
+[bench/python/](bench/python).
 
 ## Limits
 
 - The bundled device backend is CUDA only.
-- One model, one card, one run of each mode in the measurement above.
+- One card, one run of each mode in the measurement above.
 - Below the size of the largest network the budget cannot be held: the peak is that network.
 - Used in one application so far (Daimo); the API may change.
