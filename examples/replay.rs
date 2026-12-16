@@ -3,6 +3,9 @@
 //!
 //!     cargo run --release --example replay -- [BUDGET_GIB ...]
 //!
+//! SIGNALS=near adds a second signal 0.1 s before the request, SIGNALS=chain has each unit of a pipeline say when
+//! the next one is due, SIGNALS=known also says when the request itself comes. LOAD_COST and STAY set the plan's.
+//!
 //! Prints, per budget: the wait the uses spent on loads, the loads, the loads that left unused, and the loads that
 //! ran while a request was computing (they share the card with it).
 use predictive_offloading::chance::GapsCfg;
@@ -16,6 +19,7 @@ const UNITS: [(&str, f64, f64, f64); 5] =
 const KINDS: [&[usize]; 3] = [&[0, 1, 2], &[3], &[4]];
 const REQUESTS: usize = 400;
 const SIGNAL_S: f64 = 1.0;
+const NEAR_S: f64 = 0.1;
 
 struct Rng(u64);
 impl Rng {
@@ -39,6 +43,7 @@ pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
     let n = UNITS.len();
     let mut p = Planner::new(cfg, UNITS.iter().map(|u| UnitCfg { bytes: (u.1 * GIB) as usize, pool: 0, head: None }).collect()).unwrap();
     let mut rng = Rng(7);
+    let mode = std::env::var("SIGNALS").unwrap_or_default();
     let (mut resident, mut loading, mut used_since) = (vec![false; n], vec![None::<f64>; n], vec![true; n]);
     let mut out = Outcome { wait_s: 0.0, loads: 0, unused: 0, while_busy: 0, requests: REQUESTS, by_unit: vec![(0.0, 0, 0); n] };
     let mut now = 0.0f64;
@@ -99,13 +104,31 @@ pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
         let kind = (rng.next() * 3.0) as usize % 3;
         advance!(now + pause - SIGNAL_S);
         p.signal(now, kind as u32);
-        advance!(now + SIGNAL_S);
+        // SIGNALS=known: the caller knows when the request comes, and says so for its first unit
+        if mode == "known" {
+            p.next(now, KINDS[kind][0], SIGNAL_S);
+        }
+        // SIGNALS=near: a second signal of its own kind, NEAR_S before the request
+        if mode == "near" {
+            advance!(now + SIGNAL_S - NEAR_S);
+            p.signal(now, 3 + kind as u32);
+            advance!(now + NEAR_S);
+        } else {
+            advance!(now + SIGNAL_S);
+        }
         busy_until = now + KINDS[kind].iter().map(|&u| UNITS[u].3 + UNITS[u].2).sum::<f64>();
         for &u in KINDS[kind] {
             p.want(now, u, batch as u64);
             p.set_busy(u, true);
             used_since[u] = true;
             let asked = now;
+            // SIGNALS=chain: a pipeline knows its order, and at the use of a unit says when the next one is due
+            if mode == "chain" || mode == "known" {
+                let at = KINDS[kind].iter().position(|&k| k == u).unwrap();
+                if let Some(&after) = KINDS[kind].get(at + 1) {
+                    p.next(now, after, UNITS[u].3);
+                }
+            }
             // the use waits until the unit is there
             while !resident[u] {
                 let wake = step(&mut p, now, busy_until, &mut resident, &mut loading, &mut used_since, &mut out);
