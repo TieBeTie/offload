@@ -8,7 +8,7 @@ Can several networks that do not all fit in video memory answer as fast as if th
 \underbrace{0.57\ \mathrm s}_{\text{this library, }1.87\ \mathrm{GiB}}\quad\text{against}\quad\underbrace{1.95\ \mathrm s}_{\text{Diffusers model offload, }1.71\ \mathrm{GiB}}\qquad\text{for an image, with two more models on the same card.}
 ```
 
-![median latency against peak video memory](bench/results/three-models.png)
+![median latency of each kind of request, by memory manager and peak video memory](bench/results/three-models.png)
 
 | Memory manager | Peak, GiB | Median, s | Image, s | Speech, s | Caption, s |
 | :--- | ---: | ---: | ---: | ---: | ---: |
