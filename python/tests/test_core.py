@@ -1,0 +1,79 @@
+"""The binding: units are loaded and unloaded by Python callables on the library's threads, a use waits for its unit
+with the interpreter free for them, and the budget is never passed."""
+import threading, time, unittest
+import offload_core as oc
+
+MB = 1 << 20
+
+
+class Fake:
+    def __init__(self, load_s):
+        self.load_s, self.loads, self.unloads, self.now, self.peak = load_s, [], [], 0, 0
+        self.lock = threading.Lock()
+
+    def load(self, unit):
+        time.sleep(self.load_s)
+        with self.lock:
+            self.loads.append(unit)
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+
+    def unload(self, unit):
+        with self.lock:
+            self.unloads.append(unit)
+            self.now -= 1
+
+
+def start(fake, units, budget, **kw):
+    return oc.Offload([(100 * MB, 0)] * units, [budget * MB], fake.load, fake.unload, default_load_s=fake.load_s, **kw)
+
+
+class Core(unittest.TestCase):
+    def test_a_use_loads_its_unit_once_and_holds_it(self):
+        fake = Fake(0.05)
+        off = start(fake, 2, 1000)
+        n = off.notifier()
+        with n.wait(0, 0):
+            self.assertTrue(off.resident(0))
+        with n.wait(0, 1):
+            pass
+        self.assertEqual(fake.loads, [0])
+        off.close()
+
+    def test_a_short_budget_sends_the_other_unit_away(self):
+        fake = Fake(0.02)
+        off = start(fake, 2, 150)
+        n = off.notifier()
+        for batch, unit in enumerate([0, 1, 0, 1]):
+            with n.wait(unit, batch):
+                pass
+        self.assertEqual(fake.peak, 1, "two units of 100 MB in a budget of 150 MB")
+        self.assertGreaterEqual(len(fake.unloads), 3)
+        off.close()
+
+    def test_a_prefetch_hides_the_load_from_the_use(self):
+        fake = Fake(0.2)
+        off = start(fake, 1, 1000)
+        n = off.notifier()
+        n.prefetch(0)
+        time.sleep(0.4)
+        t = time.perf_counter()
+        with n.wait(0, 0):
+            waited = time.perf_counter() - t
+        self.assertLess(waited, 0.05)
+        used = [f for f in off.facts() if f["kind"] == "used"]
+        self.assertTrue(used[0]["ready"])
+        off.close()
+
+    def test_a_failed_load_is_the_error_of_the_use(self):
+        def broken(unit):
+            raise OSError("broken file")
+        off = oc.Offload([(MB, 0)], [10 * MB], broken, lambda u: None)
+        with self.assertRaises(RuntimeError) as e:
+            off.notifier().wait(0, 0)
+        self.assertIn("broken file", str(e.exception))
+        off.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

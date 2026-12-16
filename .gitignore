@@ -1,1 +1,7 @@
 target/
+python/target/
+*.pyd
+__pycache__/
+bench/.cache/
+bench/results/first-*.png
+bench/results/facts-*.jsonl
