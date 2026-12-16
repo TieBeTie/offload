@@ -423,3 +423,41 @@ fn only_the_first_use_of_a_batch_is_a_signal() {
     p.used(0.2, 0, 0);
     assert_eq!(p.signal_gaps(1, Planner::use_kind(0)), 0, "one signal, still open: no miss counted");
 }
+
+/// 2026-12-15, Daimo's journal: the formula recognizer failed to load 90 933 times in a day, one try after another,
+/// while a PDF was open. A load that failed is not tried again until the unit is asked for anew.
+#[test]
+fn a_load_that_failed_is_not_tried_again_until_the_unit_is_asked_for() {
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
+    p.on(0.0, 0);
+    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0]);
+    p.failed(0);
+    assert!(plan(&mut p, 0.1, BIG).load.is_empty(), "no second try on the next round");
+    assert!(plan(&mut p, 60.0, BIG).load.is_empty(), "nor later, by itself");
+    p.on(61.0, 0);
+    assert_eq!(plan(&mut p, 61.0, BIG).load, vec![0], "asked for anew (the PDF opened again): one more try");
+    p.failed(0);
+    p.want(62.0, 0, 0);
+    assert_eq!(plan(&mut p, 62.0, BIG).load, vec![0], "a use asks too");
+}
+
+/// Nor does a signal it had learned to follow bring the failed load back.
+#[test]
+fn a_signal_does_not_retry_a_load_that_failed() {
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
+        p.signal(t, 7);
+        p.want(t + 0.5, 0, i as u64);
+        if i == 0 {
+            plan(&mut p, t + 0.5, BIG);
+            p.loaded(0, 1.0);
+        }
+    }
+    p.unloaded(0);
+    p.signal(40.0, 7);
+    assert_eq!(plan(&mut p, 40.0, BIG).load, vec![0], "the signal loads it");
+    p.failed(0);
+    assert!(plan(&mut p, 40.1, BIG).load.is_empty());
+    p.signal(50.0, 7);
+    assert!(plan(&mut p, 50.0, BIG).load.is_empty(), "the next signal is no new ask: the unit is broken until asked for");
+}

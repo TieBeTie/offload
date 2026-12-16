@@ -108,6 +108,8 @@ struct Unit {
     off: bool,
     /// the plan sent it away (memory short, or below its rent) and it has not been in memory since
     sent_away: bool,
+    /// its last load failed: not loaded by the plan again until it is asked for anew (switched on, or a use)
+    broken: bool,
     /// a first block: when its pass (batch) began
     pass: Option<(f64, u64)>,
     /// a later block: how long after its pass began it was used, pass by pass
@@ -143,6 +145,7 @@ impl Planner {
                 wanted: false,
                 off: false,
                 sent_away: false,
+                broken: false,
                 pass: None,
                 slack: Series::new(cfg.load_window, cfg.load_estimate),
                 misses: 0,
@@ -216,7 +219,7 @@ impl Planner {
         self.used(now, unit, batch);
         let u = &mut self.units[unit];
         u.wanted = !u.loaded;
-        u.off = false;
+        (u.off, u.broken) = (false, false);
     }
 
     /// Switched off: the unit leaves as soon as it is not in use and is not preloaded until it is wanted again.
@@ -228,7 +231,7 @@ impl Planner {
     /// Switched on and asked for now (F9 on): loads before any use.
     pub fn on(&mut self, now: f64, unit: usize) {
         let u = &mut self.units[unit];
-        (u.off, u.next_at) = (false, Some(now));
+        (u.off, u.broken, u.next_at) = (false, false, Some(now));
     }
 
     /// A signal with no order of its own (start of speech). One still open, that no use followed, is a miss.
@@ -258,7 +261,7 @@ impl Planner {
 
     pub fn failed(&mut self, unit: usize) {
         let u = &mut self.units[unit];
-        (u.loaded, u.loading, u.wanted) = (false, false, false);
+        (u.loaded, u.loading, u.wanted, u.next_at, u.broken) = (false, false, false, None, true);
     }
 
     pub fn unloaded(&mut self, unit: usize) {
@@ -437,7 +440,7 @@ impl Planner {
 
         // the rest: the most valuable first, when it beats the price and the rent of its memory
         let mut candidates: Vec<usize> =
-            (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy && !self.units[i].off).collect();
+            (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy && !self.units[i].off && !self.units[i].broken).collect();
         candidates.sort_by(|&a, &b| loss(&views[b], spare).total_cmp(&loss(&views[a], spare)));
         for i in candidates {
             let gain = loss(&views[i], spare);
@@ -473,7 +476,7 @@ impl Planner {
             }
         };
         for (i, u) in self.units.iter().enumerate() {
-            if u.cfg.pool != pool || u.loaded || u.loading || u.off {
+            if u.cfg.pool != pool || u.loaded || u.loading || u.off || u.broken {
                 continue;
             }
             let load = views[i].load_s;
