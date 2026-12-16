@@ -416,8 +416,13 @@ impl Planner {
         Some((loss(&views[i], spare) * stands - waits, cost, victims))
     }
 
-    /// P(used within its load time) at `now`; after a signal, within its load time · spare: a load begun by a signal
-    /// has the margin a known use has.
+    /// The margin of a load begun by a signal of `kind`: that of a known use (spare) for a signal the caller sends,
+    /// none for a use of another unit, whose delay is as exact as the unit's own pauses.
+    fn margin(&self, kind: u32) -> f64 {
+        if (u32::MAX - kind) as usize >= self.units.len() { self.cfg.spare } else { 1.0 }
+    }
+
+    /// P(used within its load time) at `now`; after a signal the caller sent, within its load time · spare.
     fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
         if self.cold(i) {
@@ -429,7 +434,7 @@ impl Planner {
         }
         let t = self.load_s(i);
         let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
-        u.signals.values().filter_map(|s| s.open.map(|at| s.delays.within(now - at, t * self.cfg.spare))).fold(own, f64::max)
+        u.signals.iter().filter_map(|(&kind, s)| s.open.map(|at| s.delays.within(now - at, t * self.margin(kind)))).fold(own, f64::max)
     }
 
     fn views(&self, now: f64) -> Vec<View> {
@@ -597,9 +602,9 @@ impl Planner {
                     at(last + s);
                 }
             }
-            for s in u.signals.values() {
+            for (&kind, s) in &u.signals {
                 if let Some(open) = s.open {
-                    if let Some(d) = s.delays.first_above(now - open, load * spare, p) {
+                    if let Some(d) = s.delays.first_above(now - open, load * self.margin(kind), p) {
                         at(open + d);
                     }
                 }
