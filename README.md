@@ -106,4 +106,4 @@ the microphone is on.
 ## Limits
 
 - The bundled device backend is CUDA only.
-- Used in one application so far (Daimo); private; the API may change.
+- Used in one application so far (Daimo); the API may change.
