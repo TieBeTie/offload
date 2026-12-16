@@ -85,8 +85,9 @@ fn a_wanted_unit_loads_even_without_room_and_the_cheapest_leaves_for_it() {
     assert_eq!(out.load, vec![1]);
 }
 
-/// Rules 1 and 4: uses every 10 s, a load of 2 s. Right after a use no use is expected within 2 s, so under
-/// pressure the unit leaves; it is due again 8 s after its last use, when four uses in five came within 2 s.
+/// Rules 1 and 4: uses every 10 s, a load of 2 s, begun spare (1.5) times ahead as a known use is. Right after a use
+/// no use is expected within 3 s, so under pressure the unit leaves; it is due again 7 s after its last use, when
+/// four uses in five came within 3 s.
 #[test]
 fn a_regular_unit_leaves_under_pressure_and_comes_back_just_before_its_next_use() {
     let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
@@ -100,8 +101,8 @@ fn a_regular_unit_leaves_under_pressure_and_comes_back_just_before_its_next_use(
     assert_eq!(plan(&mut p, 30.0, -1).unload, vec![0]);
     let out = plan(&mut p, 30.0, 500);
     assert!(out.load.is_empty());
-    assert_eq!(out.wake_at, Some(38.0));
-    assert_eq!(plan(&mut p, 38.0, 500).load, vec![0]);
+    assert_eq!(out.wake_at, Some(37.0));
+    assert_eq!(plan(&mut p, 37.0, 500).load, vec![0]);
 }
 
 /// The pieces of one batch are one use: only the pause between batches is a gap.
@@ -332,15 +333,15 @@ fn regular(rent: f64) -> Planner {
 
 /// Memory has a rent: a unit whose expected wait saved is below the rent of its bytes leaves even with room, and
 /// comes back when its chance makes it worth the rent. Uses every 10 s, a load of 2 s, 1 GiB at 1 s per GiB: right
-/// after a use nothing is expected, so it leaves; 8 s after its last use four uses in five come within 2 s, a loss of
+/// after a use nothing is expected, so it leaves; 7 s after its last use four uses in five come within 3 s, a loss of
 /// 1.5 s above the rent of 1 s, so it loads.
 #[test]
 fn a_unit_below_its_rent_leaves_with_room_and_comes_back_when_it_pays() {
     let mut p = regular(1.0);
     let out = p.plan(30.0, &[BIG]);
     assert_eq!(out.unload, vec![0]);
-    assert_eq!(out.wake_at, Some(38.0));
-    assert_eq!(p.plan(38.0, &[BIG]).load, vec![0]);
+    assert_eq!(out.wake_at, Some(37.0));
+    assert_eq!(p.plan(37.0, &[BIG]).load, vec![0]);
 }
 
 /// At 2 s per GiB it never pays (1.5 s at best): it stays out until it is asked for.
@@ -570,9 +571,55 @@ fn a_unit_used_right_after_another_gives_it_its_place_at_the_signal() {
     }
     assert!(p.is_loaded(1) && !p.is_loaded(0));
     p.signal(320.0, 7);
-    // 0.8 s before the use of unit 0, within its load of 1 s
+    // 0.9 s before the use of unit 0, within its load of 1 s: its chance begins to add up
+    assert!(step(&mut p, 324.1).load.is_empty());
     let made = step(&mut p, 324.2);
     assert_eq!((made.load.as_slice(), made.unload.as_slice()), (&[0][..], &[1][..]), "unit 1 leaves for the one it follows");
     let made = step(&mut p, 324.3);
     assert!(made.load.is_empty() && made.unload.is_empty(), "and is not brought back in its place: {made:?}");
+}
+
+/// Unit 0 in memory and idle, unit 1 away, room for one, both load in 1 s. `gaps` are the pauses between the uses of
+/// unit 1; its last use is at 3000.
+fn one_idle_one_away(gaps: &[f64]) -> Planner {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    let mut batch = 0;
+    let mut use_at = |p: &mut Planner, t: f64, u: usize| {
+        batch += 1;
+        p.want(t, u, batch);
+        plan(p, t, BIG);
+        p.loaded(u, 1.0);
+    };
+    for t in [0.0, 1000.0, 2000.0] {
+        use_at(&mut p, t, 0);
+    }
+    let mut t = 3000.0 - gaps.iter().sum::<f64>();
+    use_at(&mut p, t, 1);
+    for g in gaps {
+        t += g;
+        use_at(&mut p, t, 1);
+    }
+    use_at(&mut p, 3000.0, 0);
+    p.unloaded(1);
+    p
+}
+
+/// 2026-12-16, replay at 2.6 GiB: between requests, with no signal open, the units took each other's place 11 times
+/// a request. A chance of one gap in six against an idle unit whose chance is 0 at that instant was enough, and a
+/// request found its unit half loaded. Keep or send away is the ski rental (proofs/BreakEven.lean): the idle unit
+/// stays until the wait expected for the one outside has added up to its reload, less by the trust in the forecast
+/// (1 − the chance): a sure use takes the place at once, a rare one never does.
+#[test]
+fn an_idle_unit_leaves_only_once_the_wait_expected_outside_adds_up_to_its_reload() {
+    // one pause of 10 s among five: at 9.5 s the chance of unit 1 within its load is 1/6
+    let mut p = one_idle_one_away(&[100.0, 100.0, 100.0, 100.0, 10.0]);
+    for t in [3009.2, 3009.5, 3009.9] {
+        let made = plan(&mut p, t, 0);
+        assert!(made.load.is_empty() && made.unload.is_empty(), "a chance of 1/6 for half a second is not a reload: {made:?}");
+    }
+    // every pause is 10 s: the chance is 5/6, and 1/6 of the reload is owed within a quarter of a second
+    let mut p = one_idle_one_away(&[10.0; 5]);
+    assert!(plan(&mut p, 3009.2, 0).load.is_empty(), "nothing is owed yet");
+    let made = plan(&mut p, 3009.45, 0);
+    assert_eq!((made.load.as_slice(), made.unload.as_slice()), (&[1][..], &[0][..]), "5/6 · 0.25 s against 1/6 · 1 s");
 }
