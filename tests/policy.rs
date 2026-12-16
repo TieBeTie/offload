@@ -53,3 +53,30 @@ fn the_price_of_memory_is_zero_with_room_and_the_loss_of_the_evicted_without() {
     assert_eq!(price(&views, 150, -50, SPARE), Some(3.0), "200 short: both");
     assert_eq!(price(&views, 400, 100, SPARE), None);
 }
+
+/// 2026-12-16, SD-Turbo with 2.3 GiB: for 0.1 GiB of room the plan sent away the UNet (1.6 GiB, back in 0.5 s) and
+/// not the VAE (0.16 GiB, back in 0.04 s), because the UNet's loss per byte was lower. What leaves is what loses the
+/// least in all, not per byte.
+#[test]
+fn a_small_need_does_not_send_away_a_large_unit_when_a_small_one_is_enough() {
+    let (unet, vae) = (v(1600, 0.5, 0.5), v(156, 0.04, 1.0));
+    // loss 0.25 and 0.04, per byte 0.00016 and 0.00026
+    assert_eq!(evict(&[unet, vae], 100, SPARE), Some(vec![1]));
+    assert_eq!(price(&[unet, vae], 100, 0, SPARE), Some(0.04));
+    assert_eq!(evict(&[unet, vae], 200, SPARE), Some(vec![0]), "the small one is not enough: the large one alone");
+}
+
+/// The same hole from the other side: a unit taken first for its low loss per byte is kept when the ones taken after
+/// it free enough without it.
+#[test]
+fn a_unit_the_others_make_needless_stays() {
+    let views = [v(100, 1.0, 0.1), v(1000, 2.0, 1.0)];
+    // per byte 0.001 and 0.002: unit 0 is taken first, then unit 1, which alone frees the 1000
+    assert_eq!(evict(&views, 1000, SPARE), Some(vec![1]));
+}
+
+#[test]
+fn of_two_single_units_that_are_enough_the_one_with_the_lower_loss_leaves() {
+    let views = [v(500, 1.0, 0.9), v(300, 1.0, 0.2), v(300, 1.0, 0.5)];
+    assert_eq!(evict(&views, 250, SPARE), Some(vec![1]));
+}

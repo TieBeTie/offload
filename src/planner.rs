@@ -7,6 +7,7 @@
 //! 3. A root without such an order loads when P(used within its load time) · load time beats the price of the memory
 //!    it would hold (`policy::price`). The chance is the larger of its own pauses' and of every signal's (start of
 //!    speech, end of token) that is still open: the delays from a signal to the unit's next use are gaps of their own.
+//!    A use of one unit is such a signal to every other unit.
 //! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`). A use that finds a unit gone after the
 //!    plan sent it away is a miss: the unit's loss weighs 1 + its misses from then on.
 //! 6. The order of a model's blocks (`UnitCfg::head`): a later block is used whenever the first is, its slack after
@@ -174,6 +175,19 @@ impl Planner {
             }
         }
         u.next_at = None;
+        // the use is a signal to the other units: the delays from it to their uses are learned as any signal's
+        if new_pass {
+            let (kind, gaps) = (Self::use_kind(unit), self.cfg.gaps);
+            for (i, other) in self.units.iter_mut().enumerate() {
+                if i != unit {
+                    let s = other.signals.entry(kind).or_insert_with(|| Signal { delays: Gaps::new(gaps), open: None });
+                    if s.open.is_some() {
+                        s.delays.observe(f64::INFINITY);
+                    }
+                    s.open = Some(now);
+                }
+            }
+        }
     }
 
     /// The order of a model's blocks, at the first use of `unit` in a pass. A first block: the pass begins, and each
@@ -267,6 +281,11 @@ impl Planner {
 
     pub fn gaps(&self, unit: usize) -> usize {
         self.units[unit].gaps.len()
+    }
+
+    /// The kind of the signal a use of `unit` is to the other units: the kinds from the top of u32 down are taken.
+    pub fn use_kind(unit: usize) -> u32 {
+        u32::MAX - unit as u32
     }
 
     pub fn signal_gaps(&self, unit: usize, kind: u32) -> usize {

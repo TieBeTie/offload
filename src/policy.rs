@@ -8,7 +8,8 @@
 //! the graph's order is certain, and counts only while it is nearer than a reload (load time · spare): a farther one is
 //! reloaded in time. Memory is free while the headroom above the reserve holds the bytes; beyond it, its price is the
 //! loss of what would have to leave. Rule 4: the lowest loss per byte leaves first (Belady's farthest use among
-//! equals, an unknown use counting as farthest).
+//! equals, an unknown use counting as farthest), unless fewer units lose less in all: a small need does not send a
+//! large unit away.
 
 /// One unit as the policy sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,21 +46,39 @@ pub fn loss(v: &View, spare: f64) -> f64 {
     }
 }
 
-/// The units to free, in order, for `need` bytes, None if all that may leave is not enough.
+/// The units to free, in order, for `need` bytes, None if all that may leave is not enough. They are taken by the
+/// lowest loss per byte; then one the others make needless stays, the costliest first; and a single unit that is
+/// enough alone leaves instead when it loses less than they do in all.
 pub fn evict(views: &[View], need: usize, spare: f64) -> Option<Vec<usize>> {
     let mut order: Vec<usize> = (0..views.len()).filter(|&i| views[i].loaded && !views[i].busy).collect();
-    let per_byte = |i: usize| loss(&views[i], spare) / views[i].bytes.max(1) as f64;
+    let cost = |i: usize| loss(&views[i], spare);
+    let per_byte = |i: usize| cost(i) / views[i].bytes.max(1) as f64;
     let far = |i: usize| views[i].next_s.unwrap_or(f64::INFINITY);
     order.sort_by(|&a, &b| per_byte(a).total_cmp(&per_byte(b)).then(far(b).total_cmp(&far(a))));
     let (mut freed, mut out) = (0usize, Vec::new());
-    for i in order {
+    for &i in &order {
         if freed >= need {
             break;
         }
         freed += views[i].bytes;
         out.push(i);
     }
-    (freed >= need).then_some(out)
+    if freed < need {
+        return None;
+    }
+    let mut costly = out.clone();
+    costly.sort_by(|&a, &b| cost(b).total_cmp(&cost(a)));
+    for i in costly {
+        if cost(i) > 0.0 && freed - views[i].bytes >= need {
+            freed -= views[i].bytes;
+            out.retain(|&o| o != i);
+        }
+    }
+    let alone = order.iter().copied().filter(|&i| views[i].bytes >= need).min_by(|&a, &b| cost(a).total_cmp(&cost(b)).then(far(b).total_cmp(&far(a))));
+    match alone {
+        Some(i) if need > 0 && cost(i) < out.iter().map(|&o| cost(o)).sum::<f64>() => Some(vec![i]),
+        _ => Some(out),
+    }
 }
 
 /// The price, in seconds of expected wait, of holding `bytes` more with `headroom` bytes above the reserve: 0 while

@@ -368,3 +368,58 @@ fn a_cold_first_unit_pays_no_rent() {
 fn a_negative_rent_is_refused() {
     assert!(Planner::new(PlanCfg { rent_s_per_gib: vec![-1.0], ..cfg() }, vec![]).is_err());
 }
+
+/// 2026-12-16, SD-Turbo trace: the VAE was used 0.2 s after the UNet in every request and still loaded by its own
+/// use each time. A use of one unit is a signal to the others: the delays from it to their uses are learned.
+#[test]
+fn a_unit_used_after_another_each_time_loads_when_that_one_is_used() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
+        p.want(t, 0, i as u64);
+        p.want(t + 0.3, 1, i as u64);
+        if i == 0 {
+            plan(&mut p, t + 0.3, BIG);
+            p.loaded(0, 1.0);
+            p.loaded(1, 1.0);
+        }
+    }
+    p.unloaded(1);
+    assert!(plan(&mut p, 99.0, 500).load.is_empty(), "nothing used: nothing expected");
+    p.want(100.0, 0, 4);
+    assert_eq!(plan(&mut p, 100.0, 500).load, vec![1], "unit 0 is used: unit 1 follows it");
+}
+
+/// A use is no signal to the unit itself, or each of its uses would count as a miss of its own signal.
+#[test]
+fn a_use_is_no_signal_to_its_own_unit() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
+        p.used(t, 0, i as u64);
+    }
+    assert_eq!(p.signal_gaps(0, Planner::use_kind(0)), 0);
+    assert_eq!(p.signal_gaps(1, Planner::use_kind(0)), 3, "three uses of unit 0 that unit 1 did not follow");
+}
+
+/// A unit that does not follow the other is not loaded by its use.
+#[test]
+fn a_unit_that_never_followed_another_does_not_load_at_its_use() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0, 40.0].into_iter().enumerate() {
+        p.want(t, 0, i as u64);
+        if i == 0 {
+            plan(&mut p, t, BIG);
+            p.loaded(0, 1.0);
+        }
+    }
+    assert!(!plan(&mut p, 40.0, 500).load.contains(&1));
+}
+
+/// Uses of one batch together are one use: the later ones of the batch open no signal again.
+#[test]
+fn only_the_first_use_of_a_batch_is_a_signal() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    p.used(0.0, 0, 0);
+    p.used(0.1, 0, 0);
+    p.used(0.2, 0, 0);
+    assert_eq!(p.signal_gaps(1, Planner::use_kind(0)), 0, "one signal, still open: no miss counted");
+}
