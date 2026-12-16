@@ -15,6 +15,7 @@ fn cfg() -> PlanCfg {
         default_load_s: 2.0,
         spare: 1.5,
         rent_s_per_gib: vec![],
+        load_cost: 0.0,
     }
 }
 
@@ -460,4 +461,79 @@ fn a_signal_does_not_retry_a_load_that_failed() {
     assert!(plan(&mut p, 40.1, BIG).load.is_empty());
     p.signal(50.0, 7);
     assert!(plan(&mut p, 50.0, BIG).load.is_empty(), "the next signal is no new ask: the unit is broken until asked for");
+}
+
+/// 2026-12-16, three models in a random order under a budget below their sum: misses cannot be avoided there, each
+/// raised a unit's weight for good, the weights reached 45 and a unit with a chance of 0.06 was loaded ahead of
+/// everything, 7 to 12 loads a request. Misses that every unit of the pool has are not the plan's to avoid: only
+/// those above the fewest weigh.
+#[test]
+fn misses_all_units_of_a_pool_share_weigh_nothing() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    let mut batch = 0;
+    // room for one: each use of the one away is a miss, in turn
+    let mut miss = |p: &mut Planner, t: f64, gone: usize| {
+        batch += 1;
+        p.want(t, gone, batch);
+        let made = plan(p, t, 0);
+        assert_eq!((made.load.as_slice(), made.unload.as_slice()), (&[gone][..], &[1 - gone][..]));
+        p.unloaded(1 - gone);
+        p.loaded(gone, 1.0);
+    };
+    p.want(0.0, 0, 0);
+    plan(&mut p, 0.0, BIG);
+    p.loaded(0, 1.0);
+    miss(&mut p, 10.0, 1); // unit 1 was never sent away: its first load is no miss
+    miss(&mut p, 20.0, 0);
+    assert_eq!((p.misses(0), p.misses(1)), (1, 0));
+    assert_eq!((p.weight(0), p.weight(1)), (2.0, 1.0));
+    miss(&mut p, 30.0, 1);
+    assert_eq!((p.misses(0), p.misses(1)), (1, 1));
+    assert_eq!((p.weight(0), p.weight(1)), (1.0, 1.0), "both missed once: neither weighs more");
+    for i in 0..20 {
+        miss(&mut p, 40.0 + 10.0 * i as f64, i % 2);
+    }
+    assert!(p.misses(0) >= 10);
+    assert!(p.weight(0) <= 2.0 && p.weight(1) <= 2.0, "the weights stay finite where misses cannot be avoided");
+}
+
+/// A load ahead of a use takes the card and the bus from what is computing: it is charged a share of its own time,
+/// and a unit is loaded ahead only when the wait it saves is above that.
+#[test]
+fn a_load_ahead_must_save_more_wait_than_the_load_costs() {
+    let history = |load_cost: f64| {
+        let mut p = Planner::new(PlanCfg { load_cost, ..cfg() }, vec![unit()]).unwrap();
+        // the signal is followed by a use one time in four; four uses, so the unit's own gaps are warm
+        for (i, t) in (0..16).map(|i| i as f64 * 10.0).enumerate() {
+            p.signal(t, 7);
+            if i % 4 == 0 {
+                p.want(t + 0.3, 0, i as u64);
+                if i == 0 {
+                    plan(&mut p, t + 0.3, BIG);
+                    p.loaded(0, 1.0);
+                }
+            }
+        }
+        p.unloaded(0);
+        // 50 s after the last use, past its own gaps of 40 s: only the signal speaks
+        p.signal(170.0, 7);
+        plan(&mut p, 170.0, BIG).load
+    };
+    assert_eq!(history(0.0), vec![0], "a free load: any chance is worth it");
+    assert!(history(0.5).is_empty(), "a chance below the cost of the load: not ahead");
+
+    // a signal that is always followed still loads the unit
+    let mut p = Planner::new(PlanCfg { load_cost: 0.5, ..cfg() }, vec![unit()]).unwrap();
+    for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
+        p.signal(t, 7);
+        p.want(t + 0.3, 0, i as u64);
+        if i == 0 {
+            plan(&mut p, t + 0.3, BIG);
+            p.loaded(0, 1.0);
+        }
+    }
+    p.unloaded(0);
+    p.signal(100.0, 7);
+    assert_eq!(plan(&mut p, 100.0, BIG).load, vec![0]);
+    assert!(Planner::new(PlanCfg { load_cost: -1.0, ..cfg() }, vec![]).is_err());
 }

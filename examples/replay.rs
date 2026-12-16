@@ -138,6 +138,7 @@ pub fn cfg() -> PlanCfg {
         default_load_s: 0.5,
         spare: 1.5,
         rent_s_per_gib: vec![],
+        load_cost: 0.0,
     }
 }
 
@@ -147,8 +148,9 @@ fn main() {
     let budgets = if budgets.is_empty() { vec![1.65, 2.0, 2.6, 3.0, 3.4] } else { budgets };
     println!("| budget, GiB | wait per request, ms | loads per request | left unused | while a request computes |");
     println!("|---:|---:|---:|---:|---:|");
+    let load_cost: f64 = std::env::var("LOAD_COST").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     for b in budgets {
-        let o = run(b, cfg());
+        let o = run(b, PlanCfg { load_cost, ..cfg() });
         let per = |x: u32| x as f64 / o.requests as f64;
         println!("| {b} | {:.1} | {:.2} | {:.2} | {:.2} |", o.wait_s / o.requests as f64 * 1e3, per(o.loads), per(o.unused), per(o.while_busy));
     }

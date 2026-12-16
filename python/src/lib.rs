@@ -74,6 +74,7 @@ impl PyOffload {
                 default_load_s,
                 spare,
                 rent_s_per_gib: vec![],
+                load_cost: 0.0,
             },
             ring: 1024,
             spin_us: 200,

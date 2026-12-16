@@ -15,6 +15,7 @@ fn main() {
             default_load_s: 0.5,
             spare: 1.5,
             rent_s_per_gib: vec![],
+            load_cost: 0.0,
         };
         let mut p = Planner::new(cfg, (0..units).map(|_| UnitCfg { bytes: 100 << 20, pool: 0, head: None }).collect()).unwrap();
         // a history: every unit used in turn, 20 rounds, with room for two thirds of them

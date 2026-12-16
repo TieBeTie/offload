@@ -9,7 +9,8 @@
 //!    speech, end of token) that is still open: the delays from a signal to the unit's next use are gaps of their own.
 //!    A use of one unit is such a signal to every other unit.
 //! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`). A use that finds a unit gone after the
-//!    plan sent it away is a miss: the unit's loss weighs 1 + its misses from then on.
+//!    plan sent it away is a miss: the unit's loss weighs 1 + its misses above the fewest of its pool. Misses every
+//!    unit of a pool has are those no plan could avoid (the pool is smaller than what is used): they weigh nothing.
 //! 6. The order of a model's blocks (`UnitCfg::head`): a later block is used whenever the first is, its slack after
 //!    it, measured pass by pass. Its chance is the first block's, only max(0, load time · (1 + misses) − slack) can
 //!    be waited for, and once the first block is used its own use is known (rule 2): a block that came late is begun
@@ -38,6 +39,10 @@ pub struct PlanCfg {
     /// the rent of memory in each pool, s of expected wait per GiB held: a unit stays only while the wait it saves
     /// is above its rent (0, or a pool not listed: memory with room is free)
     pub rent_s_per_gib: Vec<f64>,
+    /// what a load ahead of a use is charged, as a share of its own time: the card and the bus it takes from what is
+    /// computing. A unit is loaded ahead only when the wait it saves is above this (0: a load is free)
+    #[serde(default)]
+    pub load_cost: f64,
 }
 
 impl PlanCfg {
@@ -58,6 +63,9 @@ impl PlanCfg {
         }
         if !(self.spare.is_finite() && self.spare >= 1.0) {
             return Err(format!("spare must be at least 1, got {}", self.spare));
+        }
+        if !(self.load_cost.is_finite() && self.load_cost >= 0.0) {
+            return Err(format!("load_cost must be 0 or above, got {}", self.load_cost));
         }
         if let Some(r) = self.rent_s_per_gib.iter().find(|r| !(r.is_finite() && **r >= 0.0)) {
             return Err(format!("rent_s_per_gib must be 0 or above, got {r}"));
@@ -306,6 +314,14 @@ impl Planner {
         self.units[unit].misses
     }
 
+    /// What a wait for the unit weighs: 1 + its misses above the fewest among the units of its pool that are in use.
+    /// As in GreedyDual, what all have in common is not a difference between them.
+    pub fn weight(&self, unit: usize) -> f64 {
+        let pool = self.units[unit].cfg.pool;
+        let floor = self.units.iter().filter(|u| u.cfg.pool == pool && u.last.is_some() && !u.off).map(|u| u.misses).min().unwrap_or(0);
+        1.0 + self.units[unit].misses.saturating_sub(floor) as f64
+    }
+
     pub fn is_loaded(&self, unit: usize) -> bool {
         self.units[unit].loaded
     }
@@ -354,7 +370,7 @@ impl Planner {
                     busy: u.busy || u.loading,
                     next_s: u.next_at.map(|at| at - now),
                     p: self.chance(now, i),
-                    weight: 1.0 + u.misses as f64,
+                    weight: self.weight(i),
                     slack: self.slack(i),
                 }
             })
@@ -450,7 +466,8 @@ impl Planner {
             // what leaves for it must be worth less by the margin of the load times (spare), else units of one worth
             // take each other's place by the noise of their measured loads
             let Some(cost) = price(&views, views[i].bytes, room, spare).map(|c| c * spare) else { continue };
-            if gain > cost + self.rent(i) || (self.cold(i) && gain > cost) {
+            let charge = self.cfg.load_cost * views[i].load_s;
+            if gain > cost + self.rent(i) + charge || (self.cold(i) && gain > cost) {
                 let short = views[i].bytes as isize - room;
                 if short > 0 {
                     if let Some(victims) = evict(&views, short as usize, spare) {
@@ -484,7 +501,7 @@ impl Planner {
                 at(next - views[i].lead() * spare);
             }
             let Some(cost) = price(views, u.cfg.bytes, room, spare).map(|c| c * spare) else { continue };
-            let p = (cost + self.rent(i)) / load;
+            let p = (cost + self.rent(i)) / load + self.cfg.load_cost;
             if let Some((last, _)) = u.last {
                 if let Some(s) = u.gaps.first_above(now - last, load, p) {
                     at(last + s);
