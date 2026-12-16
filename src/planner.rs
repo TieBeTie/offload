@@ -106,6 +106,24 @@ pub struct Plan {
     pub wake_at: Option<f64>,
 }
 
+/// What one unit has learned in a run. A gap or a delay is None for a miss (a signal no use followed).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UnitHistory {
+    pub loads: Vec<f64>,
+    pub gaps: Vec<Option<f64>>,
+    /// the delays after each signal, by its kind
+    pub signals: Vec<(u32, Vec<Option<f64>>)>,
+    pub slack: Vec<f64>,
+}
+
+/// What a run has learned, unit by unit in the order the planner was given them: taken at the end of a run
+/// (`Planner::history`), given to the next at its start (`Planner::learn`). The planner does not keep it anywhere
+/// itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    pub units: Vec<UnitHistory>,
+}
+
 struct Signal {
     delays: Gaps,
     /// the signal's time, while no use of the unit has followed it
@@ -340,6 +358,40 @@ impl Planner {
         let pool = self.units[unit].cfg.pool;
         let floor = self.units.iter().filter(|u| u.cfg.pool == pool && u.last.is_some() && !u.off).map(|u| u.misses).min().unwrap_or(0);
         1.0 + self.units[unit].misses.saturating_sub(floor) as f64
+    }
+
+    /// What this run has learned, to give to the next one.
+    pub fn history(&self) -> History {
+        let seen = |g: &Gaps| g.values().map(|v| v.is_finite().then_some(v)).collect::<Vec<_>>();
+        let units = self
+            .units
+            .iter()
+            .map(|u| {
+                let mut signals: Vec<_> = u.signals.iter().map(|(&kind, s)| (kind, seen(&s.delays))).collect();
+                signals.sort_by_key(|s| s.0);
+                UnitHistory { loads: u.loads.values().collect(), gaps: seen(&u.gaps), signals, slack: u.slack.values().collect() }
+            })
+            .collect();
+        History { units }
+    }
+
+    /// Begin with what an earlier run learned: its observations count as older than any of this run's, which push
+    /// them out of the windows. The units must be the same, in the same order.
+    pub fn learn(&mut self, history: &History) -> Result<(), String> {
+        if history.units.len() != self.units.len() {
+            return Err(format!("the history is of {} units, the planner has {}", history.units.len(), self.units.len()));
+        }
+        let gaps = self.cfg.gaps;
+        for (u, h) in self.units.iter_mut().zip(&history.units) {
+            h.loads.iter().for_each(|&x| u.loads.observe(x));
+            h.slack.iter().for_each(|&x| u.slack.observe(x));
+            h.gaps.iter().for_each(|g| u.gaps.observe(g.unwrap_or(f64::INFINITY)));
+            for (kind, delays) in &h.signals {
+                let s = u.signals.entry(*kind).or_insert_with(|| Signal { delays: Gaps::new(gaps), open: None });
+                delays.iter().for_each(|d| s.delays.observe(d.unwrap_or(f64::INFINITY)));
+            }
+        }
+        Ok(())
     }
 
     pub fn is_loaded(&self, unit: usize) -> bool {

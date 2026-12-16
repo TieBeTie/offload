@@ -2,7 +2,7 @@
 //! is the caller's, so each scenario is exact.
 
 use predictive_offloading::chance::GapsCfg;
-use predictive_offloading::planner::{Plan, PlanCfg, Planner, UnitCfg};
+use predictive_offloading::planner::{History, Plan, PlanCfg, Planner, UnitCfg};
 use predictive_offloading::stats::Estimate;
 
 const BIG: isize = 1 << 40;
@@ -621,4 +621,38 @@ fn an_idle_unit_leaves_only_once_the_wait_expected_outside_adds_up_to_its_reload
     assert!(plan(&mut p, 3009.2, 0).load.is_empty(), "nothing is owed yet");
     let made = plan(&mut p, 3009.45, 0);
     assert_eq!((made.load.as_slice(), made.unload.as_slice()), (&[1][..], &[0][..]), "5/6 · 0.25 s against 1/6 · 1 s");
+}
+
+/// 2026-12-16, replay: the first 20 requests of a run waited 17 to 50 ms each where the later ones waited 0 to 6:
+/// each run began with no history. What a run has learned (loads, pauses, the delays after signals, the order of
+/// blocks) is taken out at its end and given to the next one at its start, where it counts as older observations:
+/// the new run's own push them out of the windows.
+#[test]
+fn a_run_begins_with_what_the_last_one_learned() {
+    let mut first = Planner::new(cfg(), vec![unit()]).unwrap();
+    for k in 0..8u64 {
+        let t = 20.0 * k as f64;
+        first.signal(t, 7);
+        first.want(t + 5.0, 0, k);
+        plan(&mut first, t + 5.0, BIG);
+        first.loaded(0, 1.0);
+    }
+    let history = first.history();
+    // it is a file between the runs: a signal no use followed has no delay, which JSON must carry
+    let text = serde_json::to_string(&history).unwrap();
+    let history: History = serde_json::from_str(&text).unwrap();
+
+    let mut cold = Planner::new(cfg(), vec![unit()]).unwrap();
+    cold.signal(0.0, 7);
+    assert!(plan(&mut cold, 4.2, BIG).load.is_empty(), "a run with no history does not know the signal");
+
+    let mut next = Planner::new(cfg(), vec![unit()]).unwrap();
+    next.learn(&history).unwrap();
+    assert_eq!(next.load_s(0), 1.0, "the load time is known before any load");
+    next.signal(0.0, 7);
+    assert!(plan(&mut next, 3.0, BIG).load.is_empty());
+    assert_eq!(plan(&mut next, 4.2, BIG).load, vec![0], "its first request is loaded ahead: 0.8 s before, a load of 1 s");
+
+    let mut other = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    assert!(other.learn(&history).is_err(), "the history of one unit is not that of two");
 }

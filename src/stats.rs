@@ -47,6 +47,11 @@ impl Series {
         }
     }
 
+    /// The observations kept, oldest first.
+    pub fn values(&self) -> impl Iterator<Item = f64> + '_ {
+        self.values.iter().copied()
+    }
+
     pub fn estimate(&self) -> Option<f64> {
         if self.values.is_empty() {
             return None;

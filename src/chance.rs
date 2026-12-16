@@ -67,6 +67,11 @@ impl Gaps {
         self.values.is_empty()
     }
 
+    /// The gaps kept, oldest first; infinite for a miss.
+    pub fn values(&self) -> impl Iterator<Item = f64> + '_ {
+        self.values.iter().copied()
+    }
+
     /// The shortest gap kept, None if none is finite.
     pub fn least(&self) -> Option<f64> {
         self.values.iter().copied().filter(|g| g.is_finite()).reduce(f64::min)

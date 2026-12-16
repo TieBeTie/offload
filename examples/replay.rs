@@ -9,7 +9,7 @@
 //! Prints, per budget: the wait the uses spent on loads, the loads, the loads that left unused, and the loads that
 //! ran while a request was computing (they share the card with it).
 use predictive_offloading::chance::GapsCfg;
-use predictive_offloading::planner::{PlanCfg, Planner, UnitCfg};
+use predictive_offloading::planner::{History, PlanCfg, Planner, UnitCfg};
 use predictive_offloading::stats::Estimate;
 
 const GIB: f64 = 1073741824.0;
@@ -39,15 +39,25 @@ pub struct Outcome {
     pub by_unit: Vec<(f64, u32, u32)>,
     /// the wait of each request, s
     pub by_request: Vec<f64>,
+    /// what the run learned
+    pub history: History,
 }
 
 pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
+    run_from(budget_gib, cfg, 7, None)
+}
+
+/// A run whose requests are drawn from `seed`, beginning with the history of an earlier one.
+pub fn run_from(budget_gib: f64, cfg: PlanCfg, seed: u64, history: Option<&History>) -> Outcome {
     let n = UNITS.len();
     let mut p = Planner::new(cfg, UNITS.iter().map(|u| UnitCfg { bytes: (u.1 * GIB) as usize, pool: 0, head: None }).collect()).unwrap();
-    let mut rng = Rng(7);
+    if let Some(h) = history {
+        p.learn(h).unwrap();
+    }
+    let mut rng = Rng(seed);
     let mode = std::env::var("SIGNALS").unwrap_or_default();
     let (mut resident, mut loading, mut used_since) = (vec![false; n], vec![None::<f64>; n], vec![true; n]);
-    let mut out = Outcome { wait_s: 0.0, loads: 0, unused: 0, while_busy: 0, requests: REQUESTS, by_unit: vec![(0.0, 0, 0); n], by_request: vec![0.0; REQUESTS] };
+    let mut out = Outcome { wait_s: 0.0, loads: 0, unused: 0, while_busy: 0, requests: REQUESTS, by_unit: vec![(0.0, 0, 0); n], by_request: vec![0.0; REQUESTS], history: History::default() };
     let mut now = 0.0f64;
     let mut busy_until = 0.0f64;
     // one step of the world at `now`: loads that ended, then the plan
@@ -161,6 +171,7 @@ pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
         }
         busy_until = now;
     }
+    out.history = p.history();
     out
 }
 
@@ -269,8 +280,14 @@ fn main() {
             println!("    oracle: {:.1} ms a request (image {:.0}, speech {:.0}, caption {:.0}); ours after request 100: {ours:.1}", total / REQUESTS as f64 * 1e3, least[0] * 1e3, least[1] * 1e3, least[2] * 1e3);
         }
         if std::env::var("BY_TIME").is_ok() {
-            let mean = |r: std::ops::Range<usize>| o.by_request[r.clone()].iter().sum::<f64>() / r.len() as f64 * 1e3;
-            println!("    requests 0-19: {:.1} ms, 20-49: {:.1}, 50-99: {:.1}, 100-399: {:.1}", mean(0..20), mean(20..50), mean(50..100), mean(100..400));
+            let show = |what: &str, o: &Outcome| {
+                let mean = |r: std::ops::Range<usize>| o.by_request[r.clone()].iter().sum::<f64>() / r.len() as f64 * 1e3;
+                println!("    {what}: requests 0-19: {:.1} ms, 20-49: {:.1}, 50-99: {:.1}, 100-399: {:.1}", mean(0..20), mean(20..50), mean(50..100), mean(100..400));
+            };
+            show("this run", &o);
+            // other requests, drawn anew: a run with no history, and one that begins with this run's
+            show("another run, no history", &run_from(b, PlanCfg { load_cost, stay, ..cfg() }, 11, None));
+            show("another run, with history", &run_from(b, PlanCfg { load_cost, stay, ..cfg() }, 11, Some(&o.history)));
         }
         if std::env::var("BY_UNIT").is_ok() {
             for (u, (wait, waited, uses)) in o.by_unit.iter().enumerate() {
