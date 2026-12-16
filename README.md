@@ -5,10 +5,10 @@
 Can several networks that do not all fit in video memory answer as fast as if they did?
 
 ```math
-\underbrace{0.57\ \mathrm s}_{\text{this library, }1.87\ \mathrm{GiB}}\quad\text{against}\quad\underbrace{1.95\ \mathrm s}_{\text{Diffusers model offload, }1.71\ \mathrm{GiB}}\qquad\text{for an image, with two more models on the same card.}
+\underbrace{0.55\ \mathrm s}_{\text{this library, }1.7\text{ to }2.1\ \mathrm{GiB}}\quad\text{against}\quad\underbrace{1.95\ \mathrm s}_{\text{Diffusers model offload, }1.71\ \mathrm{GiB}}\qquad\text{for an image, with two more models on the same card.}
 ```
 
-![median latency against peak video memory, one panel per model](bench/results/three-models.png)
+![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
 
 | Memory manager | Peak, GiB | Median, s | Image, s | Speech, s | Caption, s |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -18,13 +18,16 @@ Can several networks that do not all fit in video memory answer as fast as if th
 | Diffusers: leaf group offload | 0.61 | 0.77 | 0.79 | 1.18 | 0.65 |
 | **predictive-offloading**, budget 1.65 GiB | 1.87 | 0.48 | 0.57 | 0.85 | 0.26 |
 | **predictive-offloading**, budget 2.0 GiB | 2.39 | 0.53 | 0.63 | 0.85 | 0.26 |
+| **predictive-offloading**, budget 2.2 GiB | 2.85 | 0.47 | 0.59 | 0.82 | 0.24 |
 | **predictive-offloading**, budget 2.6 GiB | 3.03 | 0.33 | 0.30 | 0.70 | 0.26 |
 | **predictive-offloading**, budget 3.0 GiB | 3.54 | 0.30 | 0.29 | 0.80 | 0.25 |
+| **predictive-offloading**, budget 3.4 GiB | 3.93 | 0.40 | 0.52 | 0.82 | 0.28 |
 
 SD-Turbo (an image, 512×512, 1 step), Whisper small (10 s of speech) and BLIP base (a caption), fp16, 60 requests in a
 random order, one run of each on an RTX 4060 Laptop 8 GB, Diffusers 0.35.2: [bench/](bench). The budget counts
-weights, the peak also what is computed. Leaf group offload needs a third of the memory: the library trades memory for
-speed. An image at 2.6 GiB comes faster than with everything on the card, which is not explained.
+weights, the peak also what is computed: three runs at 1.65 GiB peaked at 1.71, 1.87 and 2.07 GiB, and the chart shows
+their mean. Leaf group offload needs a third of the memory: the library trades memory for
+speed. An image at 2.6 and 3.0 GiB comes faster than with everything on the card, which is not explained.
 
 ## Goal
 
