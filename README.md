@@ -2,10 +2,10 @@
 
 # predictive-offloading
 
-Can several networks that do not all fit in video memory answer as fast as if they did?
+Can the next use of a network be predicted well enough to load it in advance?
 
 ```math
-\underbrace{0.55\ \mathrm s}_{\text{this library, }1.7\text{ to }2.1\ \mathrm{GiB}}\quad\text{against}\quad\underbrace{1.95\ \mathrm s}_{\text{Diffusers model offload, }1.71\ \mathrm{GiB}}\qquad\text{for an image, with two more models on the same card.}
+\underbrace{3.5\times}_{\text{image}}\qquad\underbrace{1.5\times}_{\text{speech}}\qquad\underbrace{2.8\times}_{\text{caption}}\qquad\text{faster than Diffusers model offload at about the same peak video memory.}
 ```
 
 ![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
