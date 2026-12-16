@@ -1,0 +1,155 @@
+//! The planner on a virtual clock, without a card: three models whose requests come in a random order (the scenario
+//! of bench/mixed.py, with the sizes, loads and computes measured there), each announced by a signal of its kind.
+//!
+//!     cargo run --release --example replay -- [BUDGET_GIB ...]
+//!
+//! Prints, per budget: the wait the uses spent on loads, the loads, the loads that left unused, and the loads that
+//! ran while a request was computing (they share the card with it).
+use predictive_offloading::chance::GapsCfg;
+use predictive_offloading::planner::{PlanCfg, Planner, UnitCfg};
+use predictive_offloading::stats::Estimate;
+
+const GIB: f64 = 1073741824.0;
+// name, GiB, load s, compute s
+const UNITS: [(&str, f64, f64, f64); 5] =
+    [("text_encoder", 0.634, 0.056, 0.036), ("unet", 1.613, 0.177, 0.233), ("vae", 0.156, 0.016, 0.171), ("whisper", 0.45, 0.05, 0.53), ("blip", 0.46, 0.05, 0.20)];
+const KINDS: [&[usize]; 3] = [&[0, 1, 2], &[3], &[4]];
+const REQUESTS: usize = 400;
+const SIGNAL_S: f64 = 1.0;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+pub struct Outcome {
+    pub wait_s: f64,
+    pub loads: u32,
+    pub unused: u32,
+    pub while_busy: u32,
+    pub requests: usize,
+}
+
+pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
+    let n = UNITS.len();
+    let mut p = Planner::new(cfg, UNITS.iter().map(|u| UnitCfg { bytes: (u.1 * GIB) as usize, pool: 0, head: None }).collect()).unwrap();
+    let mut rng = Rng(7);
+    let (mut resident, mut loading, mut used_since) = (vec![false; n], vec![None::<f64>; n], vec![true; n]);
+    let mut out = Outcome { wait_s: 0.0, loads: 0, unused: 0, while_busy: 0, requests: REQUESTS };
+    let mut now = 0.0f64;
+    let mut busy_until = 0.0f64;
+    // one step of the world at `now`: loads that ended, then the plan
+    let step = |p: &mut Planner, now: f64, busy_until: f64, resident: &mut Vec<bool>, loading: &mut Vec<Option<f64>>, used_since: &mut Vec<bool>, out: &mut Outcome| -> Option<f64> {
+        for u in 0..n {
+            if loading[u].is_some_and(|t| t <= now) {
+                loading[u] = None;
+                resident[u] = true;
+                p.loaded(u, UNITS[u].2);
+            }
+        }
+        let held: f64 = (0..n).filter(|&u| resident[u]).map(|u| UNITS[u].1).sum();
+        let plan = p.plan(now, &[((budget_gib - held) * GIB) as isize]);
+        for u in plan.unload {
+            resident[u] = false;
+            p.unloaded(u);
+            if !used_since[u] {
+                out.unused += 1;
+            }
+        }
+        for u in plan.load {
+            loading[u] = Some(now + UNITS[u].2);
+            used_since[u] = false;
+            out.loads += 1;
+            if now < busy_until {
+                out.while_busy += 1;
+            }
+        }
+        plan.wake_at
+    };
+    // advance to `until`, stepping at the plan's wakes, at the ends of loads and at least every 20 ms (the poll)
+    macro_rules! advance {
+        ($until:expr) => {{
+            let until: f64 = $until;
+            loop {
+                let wake = step(&mut p, now, busy_until, &mut resident, &mut loading, &mut used_since, &mut out);
+                let mut next = (now + 0.02).min(until);
+                for t in loading.iter().flatten() {
+                    next = next.min(*t);
+                }
+                if let Some(w) = wake {
+                    if w > now {
+                        next = next.min(w);
+                    }
+                }
+                if next >= until {
+                    now = until;
+                    break;
+                }
+                now = next.max(now + 1e-6);
+            }
+        }};
+    }
+    for batch in 0..REQUESTS {
+        let pause = 1.5 + 2.5 * rng.next();
+        let kind = (rng.next() * 3.0) as usize % 3;
+        advance!(now + pause - SIGNAL_S);
+        p.signal(now, kind as u32);
+        advance!(now + SIGNAL_S);
+        busy_until = now + KINDS[kind].iter().map(|&u| UNITS[u].3 + UNITS[u].2).sum::<f64>();
+        for &u in KINDS[kind] {
+            p.want(now, u, batch as u64);
+            p.set_busy(u, true);
+            used_since[u] = true;
+            let asked = now;
+            // the use waits until the unit is there
+            while !resident[u] {
+                let wake = step(&mut p, now, busy_until, &mut resident, &mut loading, &mut used_since, &mut out);
+                let mut next = now + 0.02;
+                for t in loading.iter().flatten() {
+                    next = next.min(*t);
+                }
+                if let Some(w) = wake {
+                    if w > now {
+                        next = next.min(w);
+                    }
+                }
+                now = next.max(now + 1e-6);
+                if now - asked > 30.0 {
+                    panic!("unit {u} never loads at budget {budget_gib}");
+                }
+            }
+            out.wait_s += now - asked;
+            advance!(now + UNITS[u].3);
+            p.set_busy(u, false);
+        }
+        busy_until = now;
+    }
+    out
+}
+
+pub fn cfg() -> PlanCfg {
+    PlanCfg {
+        gaps: GapsCfg { window: 16, half_life: f64::INFINITY, warm_after: 3 },
+        load_window: 8,
+        load_estimate: Estimate::Median,
+        default_load_s: 0.5,
+        spare: 1.5,
+        rent_s_per_gib: vec![],
+    }
+}
+
+#[allow(dead_code)]
+fn main() {
+    let budgets: Vec<f64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
+    let budgets = if budgets.is_empty() { vec![1.65, 2.0, 2.6, 3.0, 3.4] } else { budgets };
+    println!("| budget, GiB | wait per request, ms | loads per request | left unused | while a request computes |");
+    println!("|---:|---:|---:|---:|---:|");
+    for b in budgets {
+        let o = run(b, cfg());
+        let per = |x: u32| x as f64 / o.requests as f64;
+        println!("| {b} | {:.1} | {:.2} | {:.2} | {:.2} |", o.wait_s / o.requests as f64 * 1e3, per(o.loads), per(o.unused), per(o.while_busy));
+    }
+}
