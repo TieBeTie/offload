@@ -27,6 +27,7 @@ p = argparse.ArgumentParser()
 p.add_argument("mode", choices=["cuda", "model", "resident", "leaf", "offload"])
 p.add_argument("--budget", type=float, default=0.0)
 p.add_argument("--requests", type=int, default=REQUESTS)
+p.add_argument("--history", default=None, help="offload: a file with what the last run learned, read now and written at the end")
 args = p.parse_args()
 
 half = torch.float16
@@ -41,6 +42,7 @@ rng = np.random.default_rng(0)
 audio = whisper_in((rng.standard_normal(16000 * 10) * 0.05).astype(np.float32), sampling_rate=16000, return_tensors="pt").input_features.to("cuda", half)
 picture = blip_in(Image.fromarray(rng.integers(0, 255, (384, 384, 3), dtype=np.uint8)), return_tensors="pt").pixel_values.to("cuda", half)
 
+began_before = bool(args.history and Path(args.history).exists())
 managed, moved = None, args.mode in ("model", "leaf")
 if args.mode == "cuda":
     pipe.to("cuda"), whisper.to("cuda"), blip.to("cuda")
@@ -56,7 +58,7 @@ elif args.mode == "leaf":
 else:
     import predictive_offloading
     modules = dict(text_encoder=pipe.text_encoder, unet=pipe.unet, vae=pipe.vae, whisper=whisper, blip=blip)
-    managed = predictive_offloading.manage(modules, vram_budget=int(args.budget * 2**30), held=["whisper", "blip"])
+    managed = predictive_offloading.manage(modules, vram_budget=int(args.budget * 2**30), held=["whisper", "blip"], history=args.history)
 
 
 def on_card(name, model, call):
@@ -103,7 +105,8 @@ def median(v):
 
 steady = [(k, t) for (_, k), t in list(zip(plan, latency))[WARMUP:]]
 out = dict(
-    mode=args.mode, budget_gib=args.budget, kinds=[k for _, k in plan], latency_s=[round(x, 4) for x in latency],
+    mode=args.mode, budget_gib=args.budget, began_with_history=began_before,
+    first_s=round(sum(latency[:WARMUP]) / WARMUP, 4), kinds=[k for _, k in plan], latency_s=[round(x, 4) for x in latency],
     median_s=median([t for _, t in steady]), p90_s=round(sorted(t for _, t in steady)[int(len(steady) * 0.9)], 4),
     by_kind_s={kind: median([t for k, t in steady if k == kind]) for kind in KINDS},
     peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3), reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3),
