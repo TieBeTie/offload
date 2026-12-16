@@ -10,24 +10,7 @@ Can several networks that do not all fit in video memory answer as fast as if th
 
 ![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
 
-| Memory manager | Peak, GiB | Median, s | Image, s | Speech, s | Caption, s |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Diffusers: all on the card | 3.95 | 0.40 | 0.49 | 0.81 | 0.25 |
-| Diffusers: model offload, two models resident | 2.61 | 0.66 | 1.93 | 0.78 | 0.26 |
-| Diffusers: model offload | 1.71 | 0.99 | 1.95 | 1.20 | 0.70 |
-| Diffusers: leaf group offload | 0.61 | 0.77 | 0.79 | 1.18 | 0.65 |
-| **predictive-offloading**, budget 1.65 GiB | 1.87 | 0.48 | 0.57 | 0.85 | 0.26 |
-| **predictive-offloading**, budget 2.0 GiB | 2.39 | 0.53 | 0.63 | 0.85 | 0.26 |
-| **predictive-offloading**, budget 2.2 GiB | 2.85 | 0.47 | 0.59 | 0.82 | 0.24 |
-| **predictive-offloading**, budget 2.6 GiB | 3.03 | 0.33 | 0.30 | 0.70 | 0.26 |
-| **predictive-offloading**, budget 3.0 GiB | 3.54 | 0.30 | 0.29 | 0.80 | 0.25 |
-| **predictive-offloading**, budget 3.4 GiB | 3.93 | 0.40 | 0.52 | 0.82 | 0.28 |
-
-SD-Turbo (an image, 512×512, 1 step), Whisper small (10 s of speech) and BLIP base (a caption), fp16, 60 requests in a
-random order, one run of each on an RTX 4060 Laptop 8 GB, Diffusers 0.35.2: [bench/](bench). The budget counts
-weights, the peak also what is computed: three runs at 1.65 GiB peaked at 1.71, 1.87 and 2.07 GiB, and the chart shows
-their mean. Leaf group offload needs a third of the memory: the library trades memory for
-speed. An image at 2.6 and 3.0 GiB comes faster than with everything on the card, which is not explained.
+Three models on one card, at about the same peak video memory: [the measurement](docs/benchmark.md).
 
 ## Goal
 
@@ -40,8 +23,7 @@ Choose a plan of loads and evictions that makes the uses wait as little as possi
 \mathrm{active}(r)\Rightarrow\text{we do not evict}.
 ```
 
-The order of the uses is not known in advance: when the user speaks or which tool a model calls is not a graph.
-The library does not solve the problem exactly: it predicts the next use from the history and follows the rules below.
+The order of the uses is not known in advance, so the library predicts the next use from the history.
 
 ## Why heuristics?
 
@@ -54,8 +36,7 @@ The library does not solve the problem exactly: it predicts the next use from th
 \end{aligned}
 ```
 
-Text encoder and UNet of an image model; the plan is timed by `cargo run --release --example plan_time` for 3
-resources. It grows faster than their number squared (209 µs for 30, 17.8 ms for 300). No learned predictor was compared.
+Measured on the text encoder and UNet of SD-Turbo, the plan for 3 resources; no learned predictor was compared.
 
 ## Model
 
@@ -89,8 +70,7 @@ Now consider what is lost when a resource is absent.
 \underbrace{L(r)=P(r)\,\max\bigl(0,\ \Delta t_{\rm lead}(r)-\Delta t_{\rm slack}(r)\bigr)}_{\text{expected wait}},
 ```
 
-where $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted by the plan, and $`\Delta t_{\rm slack}(r)`$ is how
-long after the first block of its model $`r`$ is used (0 for the first block).
+Here $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted, and $`\Delta t_{\rm slack}(r)`$ is how long after the first block of its model $`r`$ is used.
 
 ## Rules
 
@@ -121,8 +101,7 @@ n.notify(Event::Signal(SPEECH_STARTED));
 let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
 ```
 
-The library is Rust. The comparison with Diffusers runs through a binding kept with the benchmark,
-[bench/python/](bench/python).
+The library is Rust; a Python binding exists only for the comparison with Diffusers, in [bench/python/](bench/python).
 
 ## Limits
 
