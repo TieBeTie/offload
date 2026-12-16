@@ -4,7 +4,7 @@
 //! 1. Each unit keeps its measured load time and a decaying history of the gaps between its uses (`chance`); a use
 //!    updates them, and `plan` gives the moment the unit is next worth loading, for the scheduler's timer.
 //! 2. A use known from the graph's order (`next`) loads just in time: load time · spare before it.
-//! 3. A root without such an order loads when P(used within its load time · spare) · load time beats the price of the memory
+//! 3. A root without such an order loads when P(used within its load time) · load time beats the price of the memory
 //!    it would hold (`policy::price`). The chance is the larger of its own pauses' and of every signal's (start of
 //!    speech, end of token) that is still open: the delays from a signal to the unit's next use are gaps of their own.
 //!    A use of one unit is such a signal to every other unit.
@@ -13,8 +13,8 @@
 //!    unit of a pool has are those no plan could avoid (the pool is smaller than what is used): they weigh nothing.
 //! 7. Two units with no room for both, one used right after the other (learned from rule 3's signals): the later one
 //!    gives its place to the earlier one at no cost, and does not take it back before the earlier one is used.
-//! 8. An idle unit leaves for one outside only once the wait expected for that one has added up to the idle unit's
-//!    reload · (1 − the chance): a sure use takes the place at once, a rare chance never does.
+//! 8. With `stay` above 0 an idle unit leaves for one outside only once the wait expected for that one has added up
+//!    to stay · the idle unit's reload · (1 − the chance): a sure use takes the place at once, a rare chance never.
 //! 6. The order of a model's blocks (`UnitCfg::head`): a later block is used whenever the first is, its slack after
 //!    it, measured pass by pass. Its chance is the first block's, only max(0, load time · (1 + misses) − slack) can
 //!    be waited for, and once the first block is used its own use is known (rule 2): a block that came late is begun
@@ -47,6 +47,11 @@ pub struct PlanCfg {
     /// computing. A unit is loaded ahead only when the wait it saves is above this (0: a load is free)
     #[serde(default)]
     pub load_cost: f64,
+    /// the share of an idle unit's reload that the wait expected for a unit outside must add up to before the idle
+    /// one leaves for it (rule 8; 0: it leaves for any gain). It trades loads for waits: at 1 a unit is not sent away
+    /// and reloaded by the noise of small chances, and a unit used all the time waits longer behind a rare one
+    #[serde(default)]
+    pub stay: f64,
 }
 
 impl PlanCfg {
@@ -70,6 +75,9 @@ impl PlanCfg {
         }
         if !(self.load_cost.is_finite() && self.load_cost >= 0.0) {
             return Err(format!("load_cost must be 0 or above, got {}", self.load_cost));
+        }
+        if !(self.stay.is_finite() && self.stay >= 0.0) {
+            return Err(format!("stay must be 0 or above, got {}", self.stay));
         }
         if let Some(r) = self.rent_s_per_gib.iter().find(|r| !(r.is_finite() && **r >= 0.0)) {
             return Err(format!("rent_s_per_gib must be 0 or above, got {r}"));
@@ -380,7 +388,7 @@ impl Planner {
         let sure = views[i].next_s.is_some() || self.cold(i);
         let doubt = if sure { 0.0 } else { 1.0 - views[i].p };
         let reload: f64 = victims.iter().map(|&v| views[v].lead() * (1.0 - self.follows(v, i))).sum();
-        doubt * reload - self.units[i].owed
+        self.cfg.stay * doubt * reload - self.units[i].owed
     }
 
     /// What loading unit `i` with `room` bytes free would take: the wait it saves, the loss of what leaves for it, and
@@ -408,7 +416,8 @@ impl Planner {
         Some((loss(&views[i], spare) * stands - waits, cost, victims))
     }
 
-    /// P(used within its load time · spare) at `now`: a load begun by a chance has the margin a known use has.
+    /// P(used within its load time) at `now`; after a signal, within its load time · spare: a load begun by a signal
+    /// has the margin a known use has.
     fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
         if self.cold(i) {
@@ -418,9 +427,9 @@ impl Planner {
         if let Some(head) = u.cfg.head {
             return self.chance(now, head);
         }
-        let t = self.load_s(i) * self.cfg.spare;
+        let t = self.load_s(i);
         let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
-        u.signals.values().filter_map(|s| s.open.map(|at| s.delays.within(now - at, t))).fold(own, f64::max)
+        u.signals.values().filter_map(|s| s.open.map(|at| s.delays.within(now - at, t * self.cfg.spare))).fold(own, f64::max)
     }
 
     fn views(&self, now: f64) -> Vec<View> {
@@ -584,7 +593,7 @@ impl Planner {
             }
             let p = ((cost * spare + self.rent(i)) / load + self.cfg.load_cost) / stands;
             if let Some((last, _)) = u.last {
-                if let Some(s) = u.gaps.first_above(now - last, load * spare, p) {
+                if let Some(s) = u.gaps.first_above(now - last, load, p) {
                     at(last + s);
                 }
             }

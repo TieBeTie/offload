@@ -48,6 +48,7 @@ fn started(open: bool, units: usize) -> (Offload, Arc<Fake>) {
             spare: 1.5,
             rent_s_per_gib: vec![],
             load_cost: 0.0,
+            stay: 0.0,
         },
         ring: 64,
         spin_us: 200,

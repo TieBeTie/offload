@@ -25,6 +25,7 @@ fn cfg() -> RunCfg {
             spare: 1.5,
             rent_s_per_gib: vec![],
             load_cost: 0.0,
+            stay: 0.0,
         },
         ring: 1024,
         spin_us: 200,
