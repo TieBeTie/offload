@@ -2,10 +2,10 @@
 
 # predictive-offloading
 
-Can the next use of a network be predicted well enough to load it in advance?
+In general, can the next use of a network be predicted well enough to load it in advance?
 
 ```math
-\underbrace{3.5\times}_{\text{image}}\qquad\underbrace{1.5\times}_{\text{speech}}\qquad\underbrace{2.8\times}_{\text{caption}}\qquad\text{faster than Diffusers model offload at about the same peak video memory.}
+\text{On three models, yes:}\qquad\underbrace{3.5\times}_{\text{SD-Turbo}}\qquad\underbrace{1.5\times}_{\text{Whisper small}}\qquad\underbrace{2.8\times}_{\text{BLIP base}}\qquad\text{faster than Diffusers model offload at about the same peak video memory.}
 ```
 
 ![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
