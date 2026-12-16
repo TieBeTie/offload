@@ -11,7 +11,7 @@ from pathlib import Path
 import torch
 from diffusers import StableDiffusionPipeline
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 
 REQUESTS, WARMUP = 30, 5
 PAUSE_S, SIGNAL_S = (1.5, 4.0), 1.0  # the pause before a request, and how long before it its signal comes

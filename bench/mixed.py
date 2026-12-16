@@ -16,7 +16,7 @@ from diffusers import StableDiffusionPipeline
 from PIL import Image
 from transformers import BlipForConditionalGeneration, BlipProcessor, WhisperForConditionalGeneration, WhisperProcessor
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 cache = Path(__file__).parent / ".cache"
 
 REQUESTS, WARMUP = 60, 12

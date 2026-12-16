@@ -1,5 +1,5 @@
 target/
-python/target/
+bench/python/target/
 *.pyd
 __pycache__/
 bench/.cache/

@@ -61,14 +61,6 @@ resources. It grows faster than their number squared (209 µs for 30, 17.8 ms fo
 
 ## Use
 
-```python
-from predictive_offloading import manage
-
-m = manage(pipe, vram_budget=1.65 * 2**30)   # a Diffusers pipeline or a dict of modules
-m.signal()                                   # a request is coming: what follows a signal is learned
-image = pipe(prompt, num_inference_steps=1, guidance_scale=0.0).images[0]
-```
-
 ```rust
 let offload = Offload::start(cfg, resources, Arc::new(backend))?; // backend: load, unload, headroom
 let mut n = offload.notifier();                                   // one per thread
@@ -76,8 +68,8 @@ n.notify(Event::Signal(SPEECH_STARTED));
 let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
 ```
 
-The Python module is built from [python/](python): `cargo build --release`, then copy `predictive_offloading_core.dll` to
-`predictive_offloading_core.pyd` (`.so` on Linux).
+The library is Rust. The comparison with Diffusers runs through a binding kept with the benchmark,
+[bench/python/](bench/python).
 
 ## Model
 
