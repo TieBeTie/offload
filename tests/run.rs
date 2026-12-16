@@ -350,3 +350,17 @@ fn the_end_of_a_use_is_told_with_the_time_it_held_the_unit() {
     let held: Vec<_> = facts.lock().unwrap().iter().filter_map(|f| if let Fact::Released { unit: 0, held_s } = f { Some(*held_s) } else { None }).collect();
     assert!(held.len() == 1 && (0.05..1.0).contains(&held[0]), "{held:?}");
 }
+
+/// What a run learned leaves with it and the next run begins with it: the scheduler itself keeps no file.
+#[test]
+fn a_run_ends_with_its_history_and_the_next_begins_with_it() {
+    let off = Offload::start(cfg(), units(1), Fake::new(30, 1 << 30)).unwrap();
+    let mut n = off.notifier();
+    drop(n.wait(0, 0).unwrap());
+    let history = off.stop();
+    assert_eq!(history.units[0].loads.len(), 1, "one load was measured");
+    assert!(history.units[0].loads[0] >= 0.03);
+    let next = Offload::start_from(cfg(), units(1), Fake::new(30, 1 << 30), None, Some(&history)).unwrap();
+    assert_eq!(next.stop(), history, "nothing was added, nothing was lost");
+    assert!(Offload::start_from(cfg(), units(2), Fake::new(30, 1 << 30), None, Some(&history)).is_err());
+}

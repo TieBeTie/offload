@@ -1,6 +1,6 @@
 """The binding: units are loaded and unloaded by Python callables on the library's threads, a use waits for its unit
 with the interpreter free for them, and the budget is never passed."""
-import threading, time, unittest
+import json, threading, time, unittest
 import predictive_offloading_core as oc
 
 MB = 1 << 20
@@ -73,6 +73,20 @@ class Core(unittest.TestCase):
             off.notifier().wait(0, 0)
         self.assertIn("broken file", str(e.exception))
         off.close()
+
+    def test_a_run_ends_with_its_history_and_the_next_begins_with_it(self):
+        fake = Fake(0.05)
+        off = start(fake, 1, 1000)
+        with off.notifier().wait(0, 0):
+            pass
+        history = off.close()
+        loads = json.loads(history)["units"][0]["loads"]
+        self.assertEqual(len(loads), 1)
+        self.assertGreaterEqual(loads[0], 0.05)
+        again = start(fake, 1, 1000, history=history)
+        self.assertEqual(json.loads(again.close()), json.loads(history))
+        with self.assertRaises(ValueError):
+            start(fake, 2, 1000, history=history)
 
 
 if __name__ == "__main__":

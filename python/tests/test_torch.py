@@ -1,6 +1,6 @@
 """predictive_offloading.manage: modules move to the card for their forward and back when the budget is short, the results
 are those of the plain modules, and a Diffusers pipeline sees the card as its execution device."""
-import unittest
+import json, os, tempfile, unittest
 import torch
 from torch import nn
 import predictive_offloading
@@ -97,6 +97,16 @@ class Torch(unittest.TestCase):
                 self.assertEqual(y.device.type, "cuda")
             other(x)
             self.assertEqual(m.resident(), ["other"], "let go at the end of the hold")
+
+    def test_the_history_is_a_file_read_at_the_start_and_written_at_the_end(self):
+        path = os.path.join(tempfile.mkdtemp(), "history.json")
+        x = torch.randn(4, 1024, dtype=torch.half, device="cuda")
+        for run in (1, 2):
+            a = linear(1)
+            with predictive_offloading.manage({"a": a}, 10 * size(a), history=path):
+                a(x)
+            with open(path) as f:
+                self.assertEqual(len(json.load(f)["units"][0]["loads"]), run, "each run adds its load to the last one's")
 
     def test_a_module_larger_than_the_budget_is_refused(self):
         with self.assertRaises(ValueError):

@@ -2,7 +2,7 @@
 //! callables, called on the library's threads; a pool's headroom is its budget less the bytes of the units in it, so
 //! the scheduler never asks the interpreter for it. A `wait` leaves the interpreter free while it blocks.
 use predictive_offloading::chance::GapsCfg;
-use predictive_offloading::planner::{PlanCfg, UnitCfg};
+use predictive_offloading::planner::{History, PlanCfg, UnitCfg};
 use predictive_offloading::run::{Backend, By, Event, Fact, Guard, Notifier, Offload, RunCfg, Why};
 use predictive_offloading::stats::Estimate;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -47,9 +47,10 @@ struct PyOffload {
 
 #[pymethods]
 impl PyOffload {
-    /// `units`: (bytes, pool) of each; `budgets`: bytes of each pool; `load(unit)`, `unload(unit)`.
+    /// `units`: (bytes, pool) of each; `budgets`: bytes of each pool; `load(unit)`, `unload(unit)`; `history`: what
+    /// `close` of an earlier run returned, to begin with what it learned.
     #[new]
-    #[pyo3(signature = (units, budgets, load, unload, *, default_load_s=0.5, spare=1.5, window=16, warm_after=3, loaders=1))]
+    #[pyo3(signature = (units, budgets, load, unload, *, default_load_s=0.5, spare=1.5, window=16, warm_after=3, loaders=1, history=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         units: Vec<(usize, usize)>,
@@ -61,7 +62,10 @@ impl PyOffload {
         window: usize,
         warm_after: usize,
         loaders: usize,
+        history: Option<&str>,
     ) -> PyResult<Self> {
+        let history: Option<History> =
+            history.map(serde_json::from_str).transpose().map_err(|e| PyValueError::new_err(format!("history: {e}")))?;
         let units: Vec<UnitCfg> = units.into_iter().map(|(bytes, pool)| UnitCfg { bytes, pool, head: None }).collect();
         if let Some(u) = units.iter().find(|u| u.pool >= budgets.len()) {
             return Err(PyValueError::new_err(format!("pool {} has no budget", u.pool)));
@@ -87,7 +91,7 @@ impl PyOffload {
         let facts = Arc::new(Mutex::new(Vec::new()));
         let (sink, born) = (facts.clone(), Instant::now());
         let observe = Arc::new(move |f: Fact| sink.lock().unwrap().push((born.elapsed().as_secs_f64(), f)));
-        let inner = Offload::start_observed(cfg, units, backend, observe).map_err(PyValueError::new_err)?;
+        let inner = Offload::start_from(cfg, units, backend, Some(observe), history.as_ref()).map_err(PyValueError::new_err)?;
         Ok(Self { inner: Some(inner), facts })
     }
 
@@ -105,11 +109,12 @@ impl PyOffload {
         facts.into_iter().map(|(at, f)| fact(py, at, f)).collect()
     }
 
-    /// Stops the scheduler. Its threads may be inside `unload`, so the interpreter is left free for them.
-    fn close(&mut self, py: Python<'_>) {
-        if let Some(inner) = self.inner.take() {
-            py.detach(move || drop(inner));
-        }
+    /// Stops the scheduler and returns what the run learned, as JSON, for the `history` of the next one (None if
+    /// already closed). Its threads may be inside `unload`, so the interpreter is left free for them.
+    fn close(&mut self, py: Python<'_>) -> PyResult<Option<String>> {
+        let Some(inner) = self.inner.take() else { return Ok(None) };
+        let history = py.detach(move || inner.stop());
+        serde_json::to_string(&history).map(Some).map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 }
 

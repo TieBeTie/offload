@@ -11,7 +11,7 @@
 //! A unit in use is never unloaded: `wait` counts it busy before it asks, and the scheduler leaves a unit only after
 //! moving it from Ready to Evicting and finding it not busy; otherwise it is kept.
 
-use crate::planner::{PlanCfg, Planner, UnitCfg};
+use crate::planner::{History, PlanCfg, Planner, UnitCfg};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
@@ -175,7 +175,7 @@ impl Shared {
 
 pub struct Offload {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<History>>,
 }
 
 /// One thread's handle: its own ring into the scheduler.
@@ -209,11 +209,47 @@ impl Offload {
         Self::run(cfg, units, backend, Some(observe))
     }
 
+    /// `start`, with what an earlier run learned (`stop`): this one begins with its loads, pauses and delays.
+    pub fn start_from<B: Backend>(
+        cfg: RunCfg,
+        units: Vec<UnitCfg>,
+        backend: Arc<B>,
+        observe: Option<Observe>,
+        history: Option<&History>,
+    ) -> Result<Self, String> {
+        Self::run_from(cfg, units, backend, observe, history)
+    }
+
+    /// Stops the scheduler and gives what the run learned, for the next one. Nothing is written anywhere: keeping it
+    /// between runs is the caller's.
+    pub fn stop(mut self) -> History {
+        self.end().unwrap_or_default()
+    }
+
+    fn end(&mut self) -> Option<History> {
+        self.shared.stop.store(true, SeqCst);
+        self.shared.wake();
+        self.thread.take().and_then(|t| t.join().ok())
+    }
+
     fn run<B: Backend>(cfg: RunCfg, units: Vec<UnitCfg>, backend: Arc<B>, observe: Option<Observe>) -> Result<Self, String> {
+        Self::run_from(cfg, units, backend, observe, None)
+    }
+
+    fn run_from<B: Backend>(
+        cfg: RunCfg,
+        units: Vec<UnitCfg>,
+        backend: Arc<B>,
+        observe: Option<Observe>,
+        history: Option<&History>,
+    ) -> Result<Self, String> {
         cfg.validate()?;
         let pools = units.iter().map(|u| u.pool + 1).max().unwrap_or(0);
         let pool_of: Vec<usize> = units.iter().map(|u| u.pool).collect();
-        let planner = Planner::new(cfg.plan.clone(), units)?;
+        let mut planner = Planner::new(cfg.plan.clone(), units)?;
+        if let Some(history) = history {
+            planner.learn(history)?;
+        }
         let shared = Arc::new(Shared {
             slots: (0..planner.units()).map(|_| Slot::default()).collect(),
             backend,
@@ -268,11 +304,7 @@ impl Offload {
 
 impl Drop for Offload {
     fn drop(&mut self) {
-        self.shared.stop.store(true, SeqCst);
-        self.shared.wake();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.end();
     }
 }
 
@@ -391,7 +423,7 @@ fn schedule(
     pool_of: Vec<usize>,
     jobs: Sender<usize>,
     done: Receiver<(usize, Result<(), String>, f64)>,
-) {
+) -> History {
     let epoch = Instant::now();
     let secs = |t: Instant| t.saturating_duration_since(epoch).as_secs_f64();
     let poll = Duration::from_secs_f64(cfg.poll_s);
@@ -494,7 +526,7 @@ fn schedule(
                 began[u] = (asked[u].take().unwrap_or(By::Plan), signal);
                 shared.slots[u].set(LOADING);
                 if jobs.send(u).is_err() {
-                    return;
+                    return planner.history();
                 }
             }
             wake_at = plan.wake_at;
@@ -514,4 +546,5 @@ fn schedule(
         }
         std::thread::park_timeout(until);
     }
+    planner.history()
 }

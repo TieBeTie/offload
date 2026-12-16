@@ -8,6 +8,7 @@ A module is one unit. Its weights wait in pinned host memory; a load copies them
 on the library's loader thread, and an unload only drops the card's copy: nothing travels back.
 """
 import contextlib
+import os
 
 import torch
 from accelerate.hooks import ModelHook, add_hook_to_module, remove_hook_from_module
@@ -39,9 +40,15 @@ class _Hook(ModelHook):
 
 
 class Managed:
-    def __init__(self, modules, vram_budget, device="cuda", held=(), **cfg):
+    def __init__(self, modules, vram_budget, device="cuda", held=(), history=None, **cfg):
         """`held`: names of modules that get no hook on their forward and are held by name instead (`hold`): models
-        whose `generate` calls their parts directly."""
+        whose `generate` calls their parts directly. `history`: a file that keeps what a run learned (load times,
+        pauses, the delays after signals) for the next one: read here if it is there, written by `close`. It is of
+        these modules in this order."""
+        self.history = history
+        if history is not None and os.path.exists(history):
+            with open(history, encoding="utf-8") as f:
+                cfg["history"] = f.read()
         if hasattr(modules, "components"):  # a Diffusers pipeline
             modules = {k: v for k, v in modules.components.items() if isinstance(v, torch.nn.Module)}
         self.names, self.modules = list(modules), list(modules.values())
@@ -111,7 +118,10 @@ class Managed:
 
     def close(self):
         self.release()
-        self.core.close()
+        learned = self.core.close()
+        if self.history is not None and learned is not None:
+            with open(self.history, "w", encoding="utf-8") as f:
+                f.write(learned)
         for module in self.hooked:
             remove_hook_from_module(module)
         for unit in range(len(self.modules)):
