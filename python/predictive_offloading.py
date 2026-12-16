@@ -7,6 +7,8 @@ loads the next one ahead from the history of their uses and sends away the one w
 A module is one unit. Its weights wait in pinned host memory; a load copies them to the card on a stream of its own,
 on the library's loader thread, and an unload only drops the card's copy: nothing travels back.
 """
+import contextlib
+
 import torch
 from accelerate.hooks import ModelHook, add_hook_to_module, remove_hook_from_module
 
@@ -37,7 +39,9 @@ class _Hook(ModelHook):
 
 
 class Managed:
-    def __init__(self, modules, vram_budget, device="cuda", **cfg):
+    def __init__(self, modules, vram_budget, device="cuda", held=(), **cfg):
+        """`held`: names of modules that get no hook on their forward and are held by name instead (`hold`): models
+        whose `generate` calls their parts directly."""
         if hasattr(modules, "components"):  # a Diffusers pipeline
             modules = {k: v for k, v in modules.components.items() if isinstance(v, torch.nn.Module)}
         self.names, self.modules = list(modules), list(modules.values())
@@ -54,8 +58,10 @@ class Managed:
             raise ValueError(f"the largest module takes {max(sizes)} bytes, the budget is {vram_budget}")
         self.core = predictive_offloading_core.Offload([(s, 0) for s in sizes], [vram_budget], self._load, self._unload, **cfg)
         self.notifier = self.core.notifier()
+        self.hooked = [m for n, m in zip(self.names, self.modules) if n not in held]
         for unit, module in enumerate(self.modules):
-            add_hook_to_module(module, _Hook(self, unit))
+            if self.names[unit] not in held:
+                add_hook_to_module(module, _Hook(self, unit))
 
     def _load(self, unit):
         if self.stream is None:
@@ -79,6 +85,15 @@ class Managed:
             self.guard.release()
             self.guard = None
 
+    @contextlib.contextmanager
+    def hold(self, name):
+        """The module is on the card inside the block, whatever of it is called there."""
+        self.acquire(self.names.index(name))
+        try:
+            yield self.modules[self.names.index(name)]
+        finally:
+            self.release()
+
     def signal(self, kind=0):
         """Something that comes before a use (a prompt is being typed): the planner learns what follows it."""
         self.notifier.signal(kind)
@@ -97,7 +112,7 @@ class Managed:
     def close(self):
         self.release()
         self.core.close()
-        for module in self.modules:
+        for module in self.hooked:
             remove_hook_from_module(module)
         for unit in range(len(self.modules)):
             self._unload(unit)

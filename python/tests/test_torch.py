@@ -81,6 +81,23 @@ class Torch(unittest.TestCase):
                 a(x), b(x)
         self.assertTrue(torch.equal(a.weight.detach().cpu(), want))
 
+    def test_a_held_module_is_on_the_card_through_calls_that_pass_its_forward_by(self):
+        """A model whose `generate` calls its parts and not its own forward (Whisper) is held by name for the call."""
+        class Parts(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.first, self.second = linear(0), linear(1)
+        whole, other, x = Parts(), linear(2), torch.ones(1, 1024).half().cuda()
+        with predictive_offloading.manage({"whole": whole, "other": other}, vram_budget=size(whole) + 1024, held=["whole"]) as m:
+            other(x)
+            self.assertEqual(m.resident(), ["other"])
+            with m.hold("whole"):
+                self.assertEqual(m.resident(), ["whole"])
+                y = whole.second(whole.first(x))  # no forward of `whole` itself
+                self.assertEqual(y.device.type, "cuda")
+            other(x)
+            self.assertEqual(m.resident(), ["other"], "let go at the end of the hold")
+
     def test_a_module_larger_than_the_budget_is_refused(self):
         with self.assertRaises(ValueError):
             predictive_offloading.manage({"a": linear(0)}, vram_budget=1024)

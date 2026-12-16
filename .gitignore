@@ -5,3 +5,4 @@ __pycache__/
 bench/.cache/
 bench/results/first-*.png
 bench/results/facts-*.jsonl
+bench/results/mixed-facts-*.jsonl
