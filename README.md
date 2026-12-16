@@ -4,13 +4,15 @@
 
 In general, can the next use of a network be predicted well enough to load it in advance?
 
+On three models, yes: against Diffusers model offload at about the same peak video memory they answer
+
 ```math
-\text{On three models, yes:}\qquad\underbrace{3.5\times}_{\text{SD-Turbo}}\qquad\underbrace{1.5\times}_{\text{Whisper small}}\qquad\underbrace{2.8\times}_{\text{BLIP base}}\qquad\text{faster than Diffusers model offload at about the same peak video memory.}
+\underbrace{3.5\times}_{\text{SD-Turbo}}\qquad\underbrace{1.5\times}_{\text{Whisper small}}\qquad\underbrace{2.8\times}_{\text{BLIP base}}\qquad\text{faster.}
 ```
 
 ![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
 
-Three models on one card, at about the same peak video memory: [the measurement](docs/benchmark.md).
+The three share one card: [the measurement](docs/benchmark.md).
 
 ## Goal
 
