@@ -21,7 +21,8 @@ Can several networks that do not all fit in video memory answer as fast as if th
 | **predictive-offloading**, budget 2.6 GiB | 3.03 | 0.33 | 0.30 | 0.70 | 0.26 |
 | **predictive-offloading**, budget 3.0 GiB | 3.54 | 0.30 | 0.29 | 0.80 | 0.25 |
 
-Three models, 60 requests in a random order, one run of each on an RTX 4060 Laptop: [bench/](bench). The budget counts
+SD-Turbo (an image, 512×512, 1 step), Whisper small (10 s of speech) and BLIP base (a caption), fp16, 60 requests in a
+random order, one run of each on an RTX 4060 Laptop 8 GB, Diffusers 0.35.2: [bench/](bench). The budget counts
 weights, the peak also what is computed. Leaf group offload needs a third of the memory: the library trades memory for
 speed. An image at 2.6 GiB comes faster than with everything on the card, which is not explained.
 

@@ -33,6 +33,8 @@ ax.grid(color="#e8e8e8", lw=0.8)
 ax.set_axisbelow(True)
 ax.tick_params(length=0)
 ax.legend(frameon=False, loc="lower left", labelcolor=INK)
+ax.set_title("SD-Turbo + Whisper small + BLIP base on one card", loc="left", fontsize=12, color=INK, pad=22)
+ax.text(0, 1.03, "fp16, 60 requests in a random order, RTX 4060 Laptop 8 GB", transform=ax.transAxes, fontsize=9.5, color=MUTED)
 fig.tight_layout()
 fig.savefig(here / "three-models.png", facecolor="white")
 
