@@ -2,8 +2,7 @@
 
 # offload
 
-What to load, where and when, when the networks do not all fit in memory. The notation is that of
-[wan-dit-lab, Offloading](https://github.com/TieBeTie/wan-dit-lab/blob/main/docs/research/mvp1/Offloading.md).
+What to load, where and when, when the networks do not all fit in memory.
 
 ## Context
 
