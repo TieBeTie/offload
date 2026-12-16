@@ -537,3 +537,42 @@ fn a_load_ahead_must_save_more_wait_than_the_load_costs() {
     assert_eq!(plan(&mut p, 100.0, BIG).load, vec![0]);
     assert!(Planner::new(PlanCfg { load_cost: -1.0, ..cfg() }, vec![]).is_err());
 }
+
+/// 2026-12-16, an image request under a budget that holds the text encoder or the UNet, not both: by the signal the
+/// UNet stayed (its loss is larger), the request waited for the text encoder, sent the UNet away for it, then waited
+/// for the UNet too, 233 ms where 177 were due. A unit used right after another, with no room for both, leaves at
+/// that other's use whatever is done now: sending it away at the signal costs nothing (proofs/Sequence.lean,
+/// keep_loses_la), and it is not brought back in the place of the one it follows.
+#[test]
+fn a_unit_used_right_after_another_gives_it_its_place_at_the_signal() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    let loads = [1.0, 3.0];
+    // room for one of the two
+    let step = |p: &mut Planner, now: f64| {
+        let held: isize = (0..2).filter(|&u| p.is_loaded(u)).count() as isize * 100;
+        let made = plan(p, now, 100 - held);
+        for &u in &made.unload {
+            p.unloaded(u);
+        }
+        for &u in &made.load {
+            p.loaded(u, loads[u]);
+        }
+        made
+    };
+    // a signal, 5 s later unit 0, half a second after it unit 1
+    for k in 0..16u64 {
+        let t = 20.0 * k as f64;
+        p.signal(t, 7);
+        p.want(t + 5.0, 0, 2 * k);
+        step(&mut p, t + 5.0);
+        p.want(t + 5.5, 1, 2 * k + 1);
+        step(&mut p, t + 5.5);
+    }
+    assert!(p.is_loaded(1) && !p.is_loaded(0));
+    p.signal(320.0, 7);
+    // 0.8 s before the use of unit 0, within its load of 1 s
+    let made = step(&mut p, 324.2);
+    assert_eq!((made.load.as_slice(), made.unload.as_slice()), (&[0][..], &[1][..]), "unit 1 leaves for the one it follows");
+    let made = step(&mut p, 324.3);
+    assert!(made.load.is_empty() && made.unload.is_empty(), "and is not brought back in its place: {made:?}");
+}

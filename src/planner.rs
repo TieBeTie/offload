@@ -11,6 +11,8 @@
 //! 4. Memory short: the lowest loss per byte leaves first (`policy::evict`). A use that finds a unit gone after the
 //!    plan sent it away is a miss: the unit's loss weighs 1 + its misses above the fewest of its pool. Misses every
 //!    unit of a pool has are those no plan could avoid (the pool is smaller than what is used): they weigh nothing.
+//! 7. Two units with no room for both, one used right after the other (learned from rule 3's signals): the later one
+//!    gives its place to the earlier one at no cost, and does not take it back before the earlier one is used.
 //! 6. The order of a model's blocks (`UnitCfg::head`): a later block is used whenever the first is, its slack after
 //!    it, measured pass by pass. Its chance is the first block's, only max(0, load time · (1 + misses) − slack) can
 //!    be waited for, and once the first block is used its own use is known (rule 2): a block that came late is begun
@@ -21,7 +23,7 @@
 //!    warm.
 
 use crate::chance::{Gaps, GapsCfg};
-use crate::policy::{evict, loss, price, View};
+use crate::policy::{evict, loss, View};
 use crate::stats::{Estimate, Series};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -344,6 +346,47 @@ impl Planner {
         u.cfg.bytes as f64 / (1u64 << 30) as f64 * per_gib
     }
 
+    /// How surely `later` is used after `earlier` and not the other way: P(it follows a use of `earlier` sooner than
+    /// `earlier` has ever followed a use of it). 0 until both delays are learned, and between the blocks of a model,
+    /// whose order rule 6 knows.
+    fn follows(&self, later: usize, earlier: usize) -> f64 {
+        let (l, e) = (&self.units[later], &self.units[earlier]);
+        if l.cfg.head.is_some() || e.cfg.head.is_some() {
+            return 0.0;
+        }
+        let after = l.signals.get(&Self::use_kind(earlier)).filter(|s| s.delays.warm());
+        let back = e.signals.get(&Self::use_kind(later)).and_then(|s| s.delays.least());
+        match (after, back) {
+            (Some(s), Some(back)) => s.delays.within(0.0, back),
+            _ => 0.0,
+        }
+    }
+
+    /// What loading unit `i` with `room` bytes free would take: the wait it saves, the loss of what leaves for it, and
+    /// what leaves. None if it cannot fit. Two units with no room for both, one used right after
+    /// the other: the later one leaves at the earlier one's use whatever is done now, so its leaving now costs
+    /// nothing; and the later one in the earlier one's place saves nothing and makes the earlier one's load a wait
+    /// (proofs/Sequence.lean).
+    fn offer(&self, views: &[View], i: usize, room: isize) -> Option<(f64, f64, Vec<usize>)> {
+        let short = views[i].bytes as i128 - room as i128;
+        if short <= 0 {
+            return Some((loss(&views[i], self.cfg.spare), 0.0, Vec::new()));
+        }
+        let mut seen = views.to_vec();
+        for (v, view) in seen.iter_mut().enumerate() {
+            if view.loaded && !view.busy {
+                view.p *= 1.0 - self.follows(v, i);
+            }
+        }
+        let spare = self.cfg.spare;
+        let victims = evict(&seen, usize::try_from(short).ok()?, spare)?;
+        let cost = victims.iter().map(|&v| loss(&seen[v], spare)).sum();
+        let after: Vec<f64> = victims.iter().map(|&v| self.follows(i, v)).collect();
+        let stands = after.iter().map(|q| 1.0 - q).fold(1.0, f64::min);
+        let waits: f64 = victims.iter().zip(&after).map(|(&v, q)| q * views[i].p * views[v].lead()).sum();
+        Some((loss(&views[i], spare) * stands - waits, cost, victims))
+    }
+
     /// P(used within its load time) at `now`.
     fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
@@ -459,21 +502,16 @@ impl Planner {
             (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy && !self.units[i].off && !self.units[i].broken).collect();
         candidates.sort_by(|&a, &b| loss(&views[b], spare).total_cmp(&loss(&views[a], spare)));
         for i in candidates {
-            let gain = loss(&views[i], spare);
+            // what leaves for it must be worth less by the margin of the load times (spare), else units of one worth
+            // take each other's place by the noise of their measured loads
+            let Some((gain, cost, victims)) = self.offer(&views, i, room) else { continue };
+            let cost = cost * spare;
             if gain <= 0.0 {
                 continue;
             }
-            // what leaves for it must be worth less by the margin of the load times (spare), else units of one worth
-            // take each other's place by the noise of their measured loads
-            let Some(cost) = price(&views, views[i].bytes, room, spare).map(|c| c * spare) else { continue };
             let charge = self.cfg.load_cost * views[i].load_s;
             if gain > cost + self.rent(i) + charge || (self.cold(i) && gain > cost) {
-                let short = views[i].bytes as isize - room;
-                if short > 0 {
-                    if let Some(victims) = evict(&views, short as usize, spare) {
-                        free(victims, &mut self.units, &mut views, &mut room, out);
-                    }
-                }
+                free(victims, &mut self.units, &mut views, &mut room, out);
                 start(i, &mut self.units, &mut views, &mut room, out);
             }
         }
@@ -500,8 +538,13 @@ impl Planner {
             if let Some(next) = u.next_at {
                 at(next - views[i].lead() * spare);
             }
-            let Some(cost) = price(views, u.cfg.bytes, room, spare).map(|c| c * spare) else { continue };
-            let p = (cost + self.rent(i)) / load + self.cfg.load_cost;
+            let Some((gain, cost, _)) = self.offer(views, i, room) else { continue };
+            // the share of its loss that stands against what it would take the place of
+            let stands = if views[i].p > 0.0 { gain / loss(&views[i], spare) } else { 1.0 };
+            if stands.is_nan() || stands <= 0.0 {
+                continue;
+            }
+            let p = ((cost * spare + self.rent(i)) / load + self.cfg.load_cost) / stands;
             if let Some((last, _)) = u.last {
                 if let Some(s) = u.gaps.first_above(now - last, load, p) {
                     at(last + s);

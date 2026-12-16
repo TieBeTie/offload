@@ -67,6 +67,11 @@ impl Gaps {
         self.values.is_empty()
     }
 
+    /// The shortest gap kept, None if none is finite.
+    pub fn least(&self) -> Option<f64> {
+        self.values.iter().copied().filter(|g| g.is_finite()).reduce(f64::min)
+    }
+
     pub fn warm(&self) -> bool {
         self.values.len() >= self.cfg.warm_after
     }
