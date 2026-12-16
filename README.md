@@ -17,7 +17,7 @@ Consider the resources of several networks: a block of weights, a graph, a whole
 
 ```math
 \mathrm{SSD}\rightleftarrows\mathrm{RAM}\rightleftarrows\mathrm{VRAM},\qquad
-\underbrace{\sum_{r\in\mathcal R}B(r)>B_{\rm RAM}}_{\text{they do not fit in the budget}}.
+\underbrace{\sum_{r\in\mathcal R}B(r)\gt B_{\rm RAM}}_{\text{they do not fit in the budget}}.
 ```
 
 Unlike [wan-dit-lab](https://github.com/TieBeTie/wan-dit-lab), the order of the nodes is not known in advance: when
@@ -47,7 +47,7 @@ Consider the history of the uses of a resource.
 ```
 
 ```math
-\underbrace{P(r)=\frac{\sum_{s<g_i\le s+\Delta t_{\rm load}(r)}\omega_i}{\sum_{g_i>s}\omega_i+1}}_{\text{chance of a use while }r\text{ would be loading}}.
+\underbrace{P(r)=\frac{\sum_{s\lt g_i\le s+\Delta t_{\rm load}(r)}\omega_i}{\sum_{g_i\gt s}\omega_i+1}}_{\text{chance of a use while }r\text{ would be loading}}.
 ```
 
 The delays from a signal (start of speech) to a use are gaps too, so the library learns which resources follow it.
@@ -67,7 +67,7 @@ long after the first block of its model $`r`$ is used (0 for the first block).
 | <span class="wan-offload-methods">Method / source</span> | Context → computation | Idea |
 | :--- | :--- | :--- |
 | **Forecast**<br>[chance.rs](src/chance.rs) | $`\displaystyle\begin{aligned}&\text{Consider the gaps }g_i\text{ and the load }\Delta t_{\rm load}(r).\\&\underbrace{\text{hold for a set time}}_{\text{was}}\ \mapsto\ \underbrace{P(r)}_{\text{now}}\end{aligned}`$ | No constant says how long a network stays. The history of its uses does. |
-| **Preload**<br>[planner.rs](src/planner.rs) | $`\displaystyle L(r)>\mathrm{price}\bigl(B(r)\bigr)\ \Rightarrow\ \mathrm{acquire}(r)`$ | The price is the loss of what would have to leave; memory with room costs nothing. |
+| **Preload**<br>[planner.rs](src/planner.rs) | $`\displaystyle L(r)\gt \mathrm{price}\bigl(B(r)\bigr)\ \Rightarrow\ \mathrm{acquire}(r)`$ | The price is the loss of what would have to leave; memory with room costs nothing. |
 | **Eviction**<br>[policy.rs](src/policy.rs) | $`\displaystyle\mathrm{evict}=\arg\min_{r:\ \neg\mathrm{active}(r)}\frac{L(r)}{B(r)}`$ | Among equals the farthest next use leaves first, as in the shared cache of wan-dit-lab. |
 | **Miss**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{miss}(r)\mapsto\mathrm{miss}(r)+1`$ | A miss must not repeat: the resource leaves later and is loaded earlier. |
 | **Copy**<br>[cuda.rs](src/cuda.rs) | $`\displaystyle\underbrace{\text{pinned RAM}}_{\text{copy stream}}\xrightarrow{\text{event}}\underbrace{\mathrm{VRAM}}_{\text{compute stream waits}}`$ | The host never blocks on a copy. Feature `cuda`. |
@@ -96,8 +96,8 @@ No side-by-side speed measurements were made.
 ## Observations
 
 ```math
-\underbrace{\Delta t_{\rm load}(\mathrm{Whisper})=3.7\ \mathrm s>1.1\ \mathrm s,\quad
-\Delta t_{\rm load}(\mathrm{Zoey})=0.7\ \mathrm s>0.1\ \mathrm s}_{\text{Daimo log, 2026-12-13: load against the lead of the signal, 752 and 241 uses}}.
+\underbrace{\Delta t_{\rm load}(\mathrm{Whisper})=3.7\ \mathrm s\gt 1.1\ \mathrm s,\quad
+\Delta t_{\rm load}(\mathrm{Zoey})=0.7\ \mathrm s\gt 0.1\ \mathrm s}_{\text{Daimo log, 2026-12-13: load against the lead of the signal, 752 and 241 uses}}.
 ```
 
 A signal that comes later than the load takes cannot bring a resource back in time, so these two stay resident while
