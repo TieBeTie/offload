@@ -14,13 +14,18 @@ results in [bench/results/](../bench/results).
 | Diffusers, model offload | 1.71 | 0.50 | 1.57 | 0.52 | 0.33 |
 | Diffusers, model offload, the other two resident | 2.61 | 0.58 | 1.70 | 0.60 | 0.21 |
 | Diffusers, all on the card | 3.95 | 0.23 | 0.23 | 0.32 | 0.11 |
-| **predictive-offloading**, blocks of 128 MiB, budget 0.5 GiB | 1.11 | 0.28 | 0.52 | 0.32 | 0.13 |
-| **predictive-offloading**, blocks of 128 MiB, budget 1.0 GiB | 1.63 | 0.28 | 0.46 | 0.32 | 0.12 |
-| **predictive-offloading**, whole modules, budget 1.65 GiB | 1.87 | 0.32 | 0.43 | 0.40 | 0.12 |
-| **predictive-offloading**, whole modules, budget 2.0 GiB | 2.39 | 0.29 | 0.41 | 0.31 | 0.11 |
-| **predictive-offloading**, whole modules, budget 3.4 GiB | 3.93 | 0.22 | 0.29 | 0.32 | 0.11 |
+| **predictive-offloading**, blocks of 128 MiB, budget 0.5 GiB of weights | 1.11 | 0.28 | 0.52 | 0.32 | 0.13 |
+| **predictive-offloading**, blocks of 128 MiB, budget 1.0 GiB of weights | 1.63 | 0.28 | 0.46 | 0.32 | 0.12 |
+| **predictive-offloading**, blocks of 128 MiB, budget 1.7 GiB in all, the second run | 1.83 | 0.28 | 0.34 | 0.33 | 0.11 |
+| **predictive-offloading**, whole modules, budget 1.65 GiB of weights | 1.87 | 0.32 | 0.43 | 0.40 | 0.12 |
+| **predictive-offloading**, whole modules, budget 2.0 GiB of weights | 2.39 | 0.29 | 0.41 | 0.31 | 0.11 |
+| **predictive-offloading**, whole modules, budget 3.4 GiB of weights | 3.93 | 0.22 | 0.29 | 0.32 | 0.11 |
 
 ## What the table does not say
+
+- The row "in all, the second run" is of 2026-12-17. Its budget counts what is computed too, and the run began with
+  what the run before it learned. The other rows of the library are older, of a first run, their budget counts weights. The
+  rows of Diffusers were not measured again that day.
 
 - The laptop card slows down in the pauses. With everything on the card an image takes 0.49 s after an idle pause and
   0.23 s after a copy, so a manager that loads ahead looked faster than it is until every mode got the same copy.

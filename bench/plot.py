@@ -17,7 +17,7 @@ INK, MUTED, GREY = "#191919", "#666666", "#8a8a8a"
 
 KIND = [("image", "image · SD-Turbo", "#257de0"), ("speech", "speech · Whisper small", "#008a17"), ("caption", "caption · BLIP base", "#f47230")]
 # side by side: a Diffusers mode and our run whose peak is nearest to it
-PAIRS = [("leaf", "leaf group\noffload", (0.5, 128.0)), ("model", "model\noffload", (1.0, 128.0)),
+PAIRS = [("leaf", "leaf group\noffload", (0.5, 128.0)), ("model", "model\noffload", (1.7, 128.0)),
          ("resident", "model offload,\nother two resident", (2.0, None)), ("cuda", "all on\nthe card", (3.4, None))]
 plt.rcParams.update({"font.size": 11, "font.family": "DejaVu Sans", "axes.spines.top": False, "axes.spines.right": False,
                      "axes.spines.left": False, "axes.edgecolor": "#c8c8c8", "xtick.color": INK, "ytick.color": MUTED})
@@ -48,6 +48,8 @@ fig.savefig(here / "three-models.png", facecolor="white")
 print("| Memory manager | Peak, GiB | Median, s | Image, s | Speech, s | Caption, s |\n| :--- | ---: | ---: | ---: | ---: | ---: |")
 for r in sorted(rows, key=lambda r: (r["mode"] == "offload", r["peak_gib"])):
     unit = "blocks of 128 MiB" if r["block_mib"] else "whole modules"
-    name = f"Diffusers, {names[r['mode']]}" if r["mode"] != "offload" else f"**predictive-offloading**, {unit}, budget {r['budget_gib']} GiB"
+    # a run that began with the history of the one before it is of 2026-12-17, when the budget began to count what is computed too
+    budget = f"budget {r['budget_gib']} GiB in all, the second run" if r.get("began_with_history") else f"budget {r['budget_gib']} GiB of weights"
+    name = f"Diffusers, {names[r['mode']]}" if r["mode"] != "offload" else f"**predictive-offloading**, {unit}, {budget}"
     k = r["by_kind_s"]
     print(f"| {name} | {r['peak_gib']:.2f} | {r['median_s']:.2f} | {k['image']:.2f} | {k['speech']:.2f} | {k['caption']:.2f} |")
