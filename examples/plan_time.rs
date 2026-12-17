@@ -18,7 +18,7 @@ fn main() {
             load_cost: 0.0,
             stay: 0.0,
         };
-        let mut p = Planner::new(cfg, (0..units).map(|_| UnitCfg { bytes: 100 << 20, pool: 0, head: None }).collect()).unwrap();
+        let mut p = Planner::new(cfg, (0..units).map(|_| UnitCfg { bytes: 100 << 20, pool: 0 }).collect()).unwrap();
         // a history: every unit used in turn, 20 rounds, with room for two thirds of them
         let room = |loaded: usize| ((units * 2 / 3) as isize - loaded as isize) * (100 << 20);
         let (mut now, mut loaded, mut plans, mut spent) = (0.0f64, vec![false; units], 0u64, 0.0f64);

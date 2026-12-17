@@ -6,7 +6,7 @@ use predictive_offloading::policy::{evict, loss, price, View};
 const SPARE: f64 = 1.5;
 
 fn v(bytes: usize, load_s: f64, p: f64) -> View {
-    View { bytes, load_s, loaded: true, busy: false, next_s: None, p, weight: 1.0, slack: 0.0 }
+    View { bytes, load_s, loaded: true, busy: false, next_s: None, p, weight: 1.0 }
 }
 
 #[test]

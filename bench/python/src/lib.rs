@@ -66,7 +66,7 @@ impl PyOffload {
     ) -> PyResult<Self> {
         let history: Option<History> =
             history.map(serde_json::from_str).transpose().map_err(|e| PyValueError::new_err(format!("history: {e}")))?;
-        let units: Vec<UnitCfg> = units.into_iter().map(|(bytes, pool)| UnitCfg { bytes, pool, head: None }).collect();
+        let units: Vec<UnitCfg> = units.into_iter().map(|(bytes, pool)| UnitCfg { bytes, pool }).collect();
         if let Some(u) = units.iter().find(|u| u.pool >= budgets.len()) {
             return Err(PyValueError::new_err(format!("pool {} has no budget", u.pool)));
         }

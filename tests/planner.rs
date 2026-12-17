@@ -21,36 +21,7 @@ fn cfg() -> PlanCfg {
 }
 
 fn unit() -> UnitCfg {
-    UnitCfg { bytes: 100, pool: 0, head: None }
-}
-
-/// A block of the model whose first block is unit 0.
-fn block() -> UnitCfg {
-    UnitCfg { head: Some(0), ..unit() }
-}
-
-/// 2026-12-13: the order of a model's blocks is in the loss as slack. Once the first block is used, block k is
-/// used for certain, `slack` later (the blocks before it are computed meanwhile), so only load − slack of its load
-/// can be waited for: a block whose slack covers its load is not held, it is loaded on the way, in time for its use.
-#[test]
-fn a_block_is_held_only_for_the_part_of_its_load_its_place_in_the_order_does_not_cover() {
-    let mut p = Planner::new(cfg(), vec![unit(), block(), block()]).unwrap();
-    p.want(0.0, 0, 0);
-    assert_eq!(plan(&mut p, 0.0, BIG).load, vec![0, 1, 2], "no pass measured yet: the blocks come with the first");
-    for u in 0..3 {
-        p.loaded(u, 2.0);
-    }
-    p.used(0.5, 1, 0);
-    p.used(10.0, 2, 0);
-    assert_eq!((p.slack(0), p.slack(1), p.slack(2)), (0.0, 0.5, 10.0));
-    assert_eq!(plan(&mut p, 11.0, -1).unload, vec![2], "short: the block its place covers costs nothing to send away");
-    p.unloaded(2);
-    assert!(plan(&mut p, 12.0, BIG).load.is_empty(), "and it is not brought back to lie idle");
-    // the next pass begins: block 2 is used 10 s from now, and loads a load time · spare before that
-    p.want(20.0, 0, 1);
-    assert!(plan(&mut p, 26.9, BIG).load.is_empty());
-    assert_eq!(plan(&mut p, 27.0, BIG).load, vec![2], "on the way, in time");
-    assert_eq!(p.misses(2), 0);
+    UnitCfg { bytes: 100, pool: 0 }
 }
 
 
@@ -201,8 +172,8 @@ fn a_config_out_of_its_range_is_refused() {
 /// the price in its own pool.
 #[test]
 fn each_pool_has_its_own_headroom_and_evicts_only_its_own_units() {
-    let ram = UnitCfg { bytes: 100, pool: 0, head: None };
-    let card = UnitCfg { bytes: 100, pool: 1, head: None };
+    let ram = UnitCfg { bytes: 100, pool: 0 };
+    let card = UnitCfg { bytes: 100, pool: 1 };
     let mut p = Planner::new(cfg(), vec![ram, card]).unwrap();
     for u in [0, 1] {
         p.want(0.0, u, 0);
@@ -216,7 +187,7 @@ fn each_pool_has_its_own_headroom_and_evicts_only_its_own_units() {
 
 #[test]
 fn a_pool_with_no_headroom_given_decides_nothing() {
-    let card = UnitCfg { bytes: 100, pool: 1, head: None };
+    let card = UnitCfg { bytes: 100, pool: 1 };
     assert!(Planner::new(cfg(), vec![card]).is_ok());
     let mut p = Planner::new(cfg(), vec![card]).unwrap();
     p.want(0.0, 0, 0);
@@ -284,43 +255,30 @@ fn a_unit_switched_off_is_switched_on_and_loaded_by_on() {
     assert_eq!(plan(&mut p, 2.0, BIG).load, vec![0], "on: loads now");
 }
 
-/// 2026-12-13: «первые K блоков могут держаться в памяти, потому что какой-то из них опоздал когда-то». A block
-/// its slack covered was sent away, loaded on the way and came late: a miss. The miss counts inside the slack rule,
-/// as a longer load, load · (1 + misses): the block is begun that much earlier, and the part of that load its slack
-/// does not cover is what it is worth in memory. After two misses a block of 2 s with a slack of 3 s is worth 3 s,
-/// more than the first block, and stays.
+/// 2026-12-13: «первые K блоков могут держаться в памяти, потому что какой-то из них опоздал когда-то». No unit is
+/// told its place in a model (2026-12-17): a block that was sent away and came late is a miss as any unit's, and the
+/// one that missed more stays.
 #[test]
-fn a_block_that_came_late_is_begun_earlier_and_then_held() {
-    let mut p = Planner::new(cfg(), vec![unit(), block()]).unwrap();
+fn a_block_that_came_late_is_then_held() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
     p.want(0.0, 0, 0);
-    plan(&mut p, 0.0, BIG);
+    p.want(0.5, 1, 0);
+    plan(&mut p, 0.5, BIG);
     p.loaded(0, 2.0);
     p.loaded(1, 2.0);
-    p.used(3.0, 1, 0);
-    assert_eq!(plan(&mut p, 4.0, -1).unload, vec![1], "its slack of 3 s covers its load of 2 s: it leaves");
-    p.unloaded(1);
-    // pass 1: it is begun load · spare = 3 s ahead, at the start of the pass, and is still late
+    assert_eq!(plan(&mut p, 4.0, -1).unload, vec![0], "equal units: the first leaves");
+    p.unloaded(0);
     p.want(10.0, 0, 1);
-    assert_eq!(plan(&mut p, 10.0, BIG).load, vec![1]);
-    p.used(13.0, 1, 1);
-    p.loaded(1, 2.0);
-    assert_eq!(p.misses(1), 1);
-    assert_eq!(plan(&mut p, 14.0, -1).unload, vec![1], "2 s · 2 against 3 s: 1 s is not covered, less than the first block's 2 s, it leaves again");
-    p.unloaded(1);
-    // pass 2: late again
-    p.want(20.0, 0, 2);
-    plan(&mut p, 20.0, BIG);
-    p.used(23.0, 1, 2);
-    p.loaded(1, 2.0);
-    assert_eq!(p.misses(1), 2);
-    let out = plan(&mut p, 24.0, -1);
-    assert_eq!(out.unload, vec![0], "2 s · 3 against 3 s: 3 s are not covered, the block is worth more than the first");
+    p.loaded(0, 2.0);
+    assert_eq!(p.misses(0), 1);
+    p.want(10.5, 1, 1);
+    assert_eq!(plan(&mut p, 14.0, -1).unload, vec![1], "the block that came late stays, the other leaves");
 }
 
 const GIB: usize = 1 << 30;
 
 fn regular(rent: f64) -> Planner {
-    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![rent], ..cfg() }, vec![UnitCfg { bytes: GIB, pool: 0, head: None }]).unwrap();
+    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![rent], ..cfg() }, vec![UnitCfg { bytes: GIB, pool: 0 }]).unwrap();
     for (i, t) in [0.0, 10.0, 20.0, 30.0].into_iter().enumerate() {
         p.want(t, 0, i as u64);
         if i == 0 {
@@ -359,7 +317,7 @@ fn a_unit_that_never_pays_its_rent_loads_only_when_asked_for() {
 /// Rule 5 holds over the rent: a cold first unit stays.
 #[test]
 fn a_cold_first_unit_pays_no_rent() {
-    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![100.0], ..cfg() }, vec![UnitCfg { bytes: GIB, pool: 0, head: None }]).unwrap();
+    let mut p = Planner::new(PlanCfg { rent_s_per_gib: vec![100.0], ..cfg() }, vec![UnitCfg { bytes: GIB, pool: 0 }]).unwrap();
     p.want(0.0, 0, 0);
     assert_eq!(p.plan(0.0, &[BIG]).load, vec![0]);
     p.loaded(0, 2.0);
@@ -681,4 +639,13 @@ fn the_misses_of_a_run_weigh_in_the_next_one() {
     next.loaded(0, 1.0);
     next.loaded(1, 1.0);
     assert_eq!(plan(&mut next, 1.0, -1).unload, vec![1], "the unit the last run missed stays from the start");
+}
+
+/// A history written before 2026-12-17 has the slack of each unit and no misses: it is still read.
+#[test]
+fn an_older_history_is_still_read() {
+    let old = r#"{"units":[{"loads":[1.0],"gaps":[20.0,null],"signals":[[7,[5.0]]],"slack":[0.5]}]}"#;
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
+    p.learn(&serde_json::from_str(old).unwrap()).unwrap();
+    assert_eq!((p.load_s(0), p.misses(0)), (1.0, 0));
 }

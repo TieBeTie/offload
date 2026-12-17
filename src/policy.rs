@@ -1,10 +1,8 @@
 //! What a unit is worth in memory, in seconds of expected wait, and what leaves when memory is short.
 //!
-//! The loss of a unit is the wait its absence would cost: P(used within its load time) · max(0, lead − slack). The
+//! The loss of a unit is the wait its absence would cost: P(used within its load time) · lead. The
 //! lead is its load time · its weight (1 + the misses the plan caused: a miss is the error that must not repeat, and
-//! a unit that came late is trusted with a longer load). The slack is 0 for the first block of a model; a later
-//! block is used `slack` after the first, for certain, so only the part of its lead the slack does not cover can be
-//! waited for, and P is the first block's. A use known from
+//! a unit that came late is trusted with a longer load). A use known from
 //! the graph's order is certain, and counts only while it is nearer than a reload (load time · spare): a farther one is
 //! reloaded in time. Memory is free while the headroom above the reserve holds the bytes; beyond it, its price is the
 //! loss of what would have to leave. Rule 4: the lowest loss per byte leaves first (Belady's farthest use among
@@ -25,9 +23,6 @@ pub struct View {
     pub p: f64,
     /// what a wait for this unit weighs: 1, 1 + its misses for a unit that was missed after the plan sent it away
     pub weight: f64,
-    /// how long after its model's first block this one is used, s (0 for a first block): that much of its load is
-    /// covered by the blocks computed before it
-    pub slack: f64,
 }
 
 impl View {
@@ -42,7 +37,7 @@ pub fn loss(v: &View, spare: f64) -> f64 {
     match v.next_s {
         Some(next) if next <= load * spare => load,
         Some(_) => 0.0,
-        None => v.p * (load - v.slack).max(0.0),
+        None => v.p * load,
     }
 }
 

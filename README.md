@@ -69,10 +69,10 @@ Now consider what is lost when a resource is absent.
 
 ```math
 \underbrace{\Delta t_{\rm lead}(r)=\Delta t_{\rm load}(r)\,\bigl(1+\mathrm{miss}(r)\bigr)}_{\text{load it is trusted with}},\qquad
-\underbrace{L(r)=P(r)\,\max\bigl(0,\ \Delta t_{\rm lead}(r)-\Delta t_{\rm slack}(r)\bigr)}_{\text{expected wait}},
+\underbrace{L(r)=P(r)\,\Delta t_{\rm lead}(r)}_{\text{expected wait}},
 ```
 
-Here $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted, and $`\Delta t_{\rm slack}(r)`$ is how long after the first block of its model $`r`$ is used.
+Here $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted.
 
 ## Rules
 

@@ -50,7 +50,7 @@ pub fn run(budget_gib: f64, cfg: PlanCfg) -> Outcome {
 /// A run whose requests are drawn from `seed`, beginning with the history of an earlier one.
 pub fn run_from(budget_gib: f64, cfg: PlanCfg, seed: u64, history: Option<&History>) -> Outcome {
     let n = UNITS.len();
-    let mut p = Planner::new(cfg, UNITS.iter().map(|u| UnitCfg { bytes: (u.1 * GIB) as usize, pool: 0, head: None }).collect()).unwrap();
+    let mut p = Planner::new(cfg, UNITS.iter().map(|u| UnitCfg { bytes: (u.1 * GIB) as usize, pool: 0 }).collect()).unwrap();
     if let Some(h) = history {
         p.learn(h).unwrap();
     }
