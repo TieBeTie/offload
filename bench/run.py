@@ -129,6 +129,33 @@ if managed:
     facts = managed.facts()
     out["loads"] = sum(f["kind"] == "loaded" for f in facts)
     out["misses"] = sum(f["kind"] == "used" and not f["ready"] for f in facts)
+    # the two sides of the plan, both in time. Late: how long a request stood waiting for its blocks, the sum of the
+    # waits of its uses. Early: the memory held by blocks nobody was using, GiB·s, and the loads that left unused
+    waited = [0.0] * len(plan)
+    for f in facts:
+        if f["kind"] == "used":
+            waited[f["batch"]] += f["wait_s"]
+    q = lambda v, at: round(sorted(v)[min(len(v) - 1, int(len(v) * at))], 4) if v else None
+    by = {kind: [w for (_, k), w in list(zip(plan, waited))[WARMUP:] if k == kind] for kind in KINDS}
+    out["wait_s"] = {kind: dict(p50=q(v, 0.5), p90=q(v, 0.9)) for kind, v in by.items()}
+    since, uses, resident, held, wasted, loading = {}, {}, 0.0, 0.0, 0.0, 0.0
+    for f in facts:
+        u, gib = f.get("unit"), managed.sizes[f["unit"]] / 2**30 if "unit" in f else 0.0
+        if f["kind"] == "loaded":
+            since[u], uses[u] = f["at"], 0
+            loading += f["took_s"]
+        elif f["kind"] == "used" and u in uses:
+            uses[u] += 1
+        elif f["kind"] == "released":
+            held += gib * f["held_s"]
+        elif f["kind"] == "unloaded" and u in since:
+            resident += gib * (f["at"] - since.pop(u))
+            wasted += 0.0 if uses[u] else 1.0
+    end = max(f["at"] for f in facts)
+    resident += sum(managed.sizes[u] / 2**30 * (end - at) for u, at in since.items())
+    out["idle_gib_s"] = round(resident - held, 1)
+    out["in_use_share"] = round(held / resident, 4) if resident else None
+    out["loads_unused_share"] = round(wasted / max(out["loads"], 1), 4)
     (Path(__file__).parent / "results" / f"facts-{args.budget}{'' if args.block is None else f'-b{args.block:g}'}.jsonl").write_text("\n".join(json.dumps(f) for f in facts), encoding="utf-8")
     managed.close()
 print(json.dumps(out))
