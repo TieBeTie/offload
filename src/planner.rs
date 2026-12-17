@@ -386,7 +386,7 @@ impl Planner {
     }
 
     /// How much more wait must be expected for unit `i` before `victims` leave for it, s (0 or less: they may). An
-    /// idle unit is rented by the wait of the one outside and bought back by its reload (proofs/BreakEven.lean): it
+    /// idle unit is rented by the wait of the one outside and bought back by its reload: it
     /// stays until that wait adds up to its reload, less by the trust in the forecast, 1 − the chance. A known or a
     /// cold use is sure; a unit that follows `i` leaves at its use anyway.
     fn due(&self, views: &[View], i: usize, victims: &[usize]) -> f64 {
@@ -399,8 +399,7 @@ impl Planner {
     /// What loading unit `i` with `room` bytes free would take: the wait it saves, the loss of what leaves for it, and
     /// what leaves. None if it cannot fit. Two units with no room for both, one used right after
     /// the other: the later one leaves at the earlier one's use whatever is done now, so its leaving now costs
-    /// nothing; and the later one in the earlier one's place saves nothing and makes the earlier one's load a wait
-    /// (proofs/Sequence.lean).
+    /// nothing; and the later one in the earlier one's place saves nothing and makes the earlier one's load a wait.
     fn offer(&self, views: &[View], i: usize, room: isize) -> Option<(f64, f64, Vec<usize>)> {
         let short = views[i].bytes as i128 - room as i128;
         if short <= 0 {
@@ -477,6 +476,12 @@ impl Planner {
         out
     }
 
+    /// What is free in the pool once the loads in flight have landed.
+    fn room(&self, pool: usize, headroom: isize) -> isize {
+        let in_flight: isize = self.units.iter().filter(|u| u.cfg.pool == pool && u.loading).map(|u| u.cfg.bytes as isize).sum();
+        headroom.saturating_sub(in_flight)
+    }
+
     /// The views of one pool: a unit of another pool is neither loaded nor a candidate here.
     fn pool_views(&self, now: f64, pool: usize) -> Vec<View> {
         let mut views = self.views(now);
@@ -492,8 +497,7 @@ impl Planner {
         let spare = self.cfg.spare;
         let mut views = self.pool_views(now, pool);
         let mine = |u: &Unit| u.cfg.pool == pool;
-        let in_flight: isize = self.units.iter().filter(|u| mine(u) && u.loading).map(|u| u.cfg.bytes as isize).sum();
-        let mut room = headroom.saturating_sub(in_flight);
+        let mut room = self.room(pool, headroom);
 
         let free = |victims: Vec<usize>, units: &mut Vec<Unit>, views: &mut Vec<View>, room: &mut isize, out: &mut Plan| {
             for v in victims {
@@ -570,8 +574,7 @@ impl Planner {
     fn wake_at(&self, now: f64, pool: usize, headroom: isize) -> Option<f64> {
         let spare = self.cfg.spare;
         let views = &self.pool_views(now, pool);
-        let in_flight: isize = self.units.iter().filter(|u| u.cfg.pool == pool && u.loading).map(|u| u.cfg.bytes as isize).sum();
-        let room = headroom.saturating_sub(in_flight);
+        let room = self.room(pool, headroom);
         let mut wake: Option<f64> = None;
         let mut at = |t: f64| {
             if t > now && t.is_finite() {

@@ -42,7 +42,7 @@ Measured on the text encoder and UNet of SD-Turbo, the plan for 3 resources. No 
 
 ## Model
 
-Consider the resources of several networks. A resource is a block of weights, and the library is not told which network it belongs to.
+Consider the resources of several networks. A resource is anything a computation needs in memory, weights, state, buffers or code, see [the algorithm](docs/algorithm.md).
 
 ```math
 \underbrace{\mathcal R}_{\text{resources}},\qquad
@@ -103,7 +103,7 @@ n.notify(Event::Signal(SPEECH_STARTED));
 let guard = n.wait(WHISPER, batch)?;                              // waits only if it is not there yet
 ```
 
-The library is Rust. A Python binding exists only for the comparison with Diffusers, in [bench/python/](bench/python).
+The library is Rust. A Python binding exists only for the comparison with Diffusers, in [bench/binding/](bench/binding).
 
 ## Limits
 

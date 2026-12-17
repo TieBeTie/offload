@@ -1,4 +1,4 @@
-use predictive_offloading::stats::{Batched, Estimate, Series};
+use predictive_offloading::stats::{Estimate, Series};
 
 #[test]
 fn each_estimate_over_its_window() {
@@ -19,20 +19,6 @@ fn each_estimate_over_its_window() {
     // EWMA over every value seen, not the window: 9, 5, 4.5, 3.25, 3.125
     assert_eq!(feed(Estimate::Ewma { alpha: 0.5 }), 3.125);
     assert_eq!(Series::new(4, Estimate::Max).estimate(), None, "nothing measured, nothing estimated");
-}
-
-#[test]
-fn a_batch_counts_as_one_observation_of_its_sum() {
-    let mut b = Batched::new(Series::new(8, Estimate::Mean));
-    for x in [1.0, 2.0, 3.0] {
-        b.add(x);
-    }
-    b.end_batch();
-    b.add(10.0);
-    b.end_batch();
-    b.end_batch(); // an empty batch is not an observation
-    assert_eq!(b.series().len(), 2);
-    assert_eq!(b.series().estimate(), Some(8.0));
 }
 
 #[test]

@@ -1,98 +1,134 @@
-"""One memory manager, one process: SD-Turbo, 512x512, 1 step, requests with pauses between them.
+"""Three models on one card, requests in a random order: SD-Turbo (an image), Whisper small (a transcription),
+BLIP base (a caption). One memory manager, one process.
 
     python bench/run.py MODE [--budget GIB]
 
-MODE: cuda (everything on the card), model (enable_model_cpu_offload), sequential (enable_sequential_cpu_offload),
-block, leaf (group offloading with a stream), offload (this library, with --budget).
-Prints one JSON line: the latency of each request and the peak of the card's memory."""
+MODE: cuda (everything on the card), model (Diffusers model offload for SD-Turbo, the other two moved to the card for
+their call and back), resident (model offload for SD-Turbo, the other two stay on the card), leaf (group offloading,
+leaf level with a stream, for SD-Turbo, the other two moved for their call), offload (this library, with --budget).
+Prints one JSON line."""
 import argparse, json, random, sys, time
 from pathlib import Path
 
+import numpy as np
 import torch
 from diffusers import StableDiffusionPipeline
+from PIL import Image
+from transformers import BlipForConditionalGeneration, BlipProcessor, WhisperForConditionalGeneration, WhisperProcessor
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "binding"))
+cache = Path(__file__).parent / ".cache"
 
-REQUESTS, WARMUP = 30, 5
-PAUSE_S, SIGNAL_S = (1.5, 4.0), 1.0  # the pause before a request, and how long before it its signal comes
-PROMPTS = ["a fox in the snow", "a teacup on a table", "an astronaut holding an apple", "a cabin in a forest"]
+REQUESTS, WARMUP = 60, 12
+PAUSE_S, SIGNAL_S = (1.5, 4.0), 1.0
+KINDS = ["image", "speech", "caption"]  # the signal before a request says which it is: the interface knows
 
 p = argparse.ArgumentParser()
-p.add_argument("mode", choices=["cuda", "model", "sequential", "block", "leaf", "offload"])
+p.add_argument("mode", choices=["cuda", "model", "resident", "leaf", "offload"])
 p.add_argument("--budget", type=float, default=0.0)
-p.add_argument("--model", default=str(Path(__file__).parent / ".cache" / "sd-turbo"))
 p.add_argument("--requests", type=int, default=REQUESTS)
+p.add_argument("--block", type=float, default=None, help="offload: a module larger than this many MiB is managed as its blocks")
+p.add_argument("--wake", action="store_true", help="copy 64 MiB to the card over and over in the second before each request, "
+               "as a load ahead would: does a card that was just busy answer faster?")
+p.add_argument("--history", default=None, help="offload: a file with what the last run learned, read now and written at the end")
 args = p.parse_args()
 
-pipe = StableDiffusionPipeline.from_pretrained(args.model, torch_dtype=torch.float16, variant="fp16" if "sd-turbo" in args.model else None, safety_checker=None)
+half = torch.float16
+pipe = StableDiffusionPipeline.from_pretrained(str(cache / "sd-turbo"), torch_dtype=half, variant="fp16", safety_checker=None)
 pipe.set_progress_bar_config(disable=True)
-managed = None
+whisper = WhisperForConditionalGeneration.from_pretrained(str(cache / "whisper-small"), torch_dtype=half).eval()
+whisper_in = WhisperProcessor.from_pretrained(str(cache / "whisper-small"))
+blip = BlipForConditionalGeneration.from_pretrained(str(cache / "blip-base"), torch_dtype=half).eval()
+blip_in = BlipProcessor.from_pretrained(str(cache / "blip-base"))
+
+rng = np.random.default_rng(0)
+audio = whisper_in((rng.standard_normal(16000 * 10) * 0.05).astype(np.float32), sampling_rate=16000, return_tensors="pt").input_features.to("cuda", half)
+picture = blip_in(Image.fromarray(rng.integers(0, 255, (384, 384, 3), dtype=np.uint8)), return_tensors="pt").pixel_values.to("cuda", half)
+
+began_before = bool(args.history and Path(args.history).exists())
+managed, moved = None, args.mode in ("model", "leaf")
 if args.mode == "cuda":
-    pipe.to("cuda")
-elif args.mode == "model":
+    pipe.to("cuda"), whisper.to("cuda"), blip.to("cuda")
+elif args.mode in ("model", "resident"):
     pipe.enable_model_cpu_offload()
-elif args.mode == "sequential":
-    pipe.enable_sequential_cpu_offload()
-elif args.mode in ("block", "leaf"):
+    if args.mode == "resident":
+        whisper.to("cuda"), blip.to("cuda")
+elif args.mode == "leaf":
     from diffusers.hooks import apply_group_offloading
-    block, leaf = dict(offload_type="block_level", num_blocks_per_group=1), dict(offload_type="leaf_level")
-    # Diffusers 0.35.2: block_level leaves weights of AutoencoderKL on the CPU inside `decode`, so the VAE is leaf_level
-    kinds = dict(text_encoder=block, unet=block, vae=leaf) if args.mode == "block" else dict(text_encoder=leaf, unet=leaf, vae=leaf)
-    for name, kind in kinds.items():
-        apply_group_offloading(getattr(pipe, name), onload_device=torch.device("cuda"), use_stream=True, **kind)
+    # Diffusers 0.35.2: group offloading leaves Whisper's Conv1d on the CPU, so the other two are moved for their call
+    for module in (pipe.text_encoder, pipe.unet, pipe.vae):
+        apply_group_offloading(module, onload_device=torch.device("cuda"), offload_type="leaf_level", use_stream=True)
 else:
     import predictive_offloading
-    managed = predictive_offloading.manage(pipe, vram_budget=int(args.budget * 2**30))
+    modules = dict(text_encoder=pipe.text_encoder, unet=pipe.unet, vae=pipe.vae, whisper=whisper, blip=blip)
+    managed = predictive_offloading.manage(modules, vram_budget=int(args.budget * 2**30), held=["whisper", "blip"], history=args.history,
+                                          block_bytes=None if args.block is None else int(args.block * 2**20))
 
-# where a request's time goes: each stage from the call of the module to its result on the card
-stages, opened = {}, {}
-def timed(name, call):
-    def inner(*a, **k):
-        t = time.perf_counter()
-        out = call(*a, **k)
-        torch.cuda.synchronize()
-        stages.setdefault(name, []).append(time.perf_counter() - t)
-        return out
-    return inner
-for name in ("text_encoder", "unet"):
-    module = getattr(pipe, name)
-    module.register_forward_pre_hook(lambda m, a, name=name: opened.__setitem__(name, time.perf_counter()), prepend=True)
-    def close(m, a, out, name=name):
-        torch.cuda.synchronize()
-        stages.setdefault(name, []).append(time.perf_counter() - opened[name])
-    module.register_forward_hook(close)
-pipe.vae.decode = timed("vae", pipe.vae.decode)
 
-rng = random.Random(0)
-pauses = [rng.uniform(*PAUSE_S) for _ in range(args.requests)]
+def on_card(name, model, call):
+    if managed:
+        with managed.hold(name):
+            return call()
+    if moved:
+        model.to("cuda")
+    try:
+        return call()
+    finally:
+        if moved:
+            model.to("cpu")
+
+
+def request(kind, i):
+    with torch.inference_mode():
+        if kind == "image":
+            return pipe("a fox in the snow", num_inference_steps=1, guidance_scale=0.0, generator=torch.manual_seed(i)).images[0]
+        if kind == "speech":
+            return on_card("whisper", whisper, lambda: whisper.generate(audio, max_new_tokens=24, do_sample=False))
+        return on_card("blip", blip, lambda: blip.generate(pixel_values=picture, max_new_tokens=20, do_sample=False))
+
+
+wake = torch.empty(64 << 20, dtype=torch.uint8).pin_memory() if args.wake else None
+order = random.Random(0)
+plan = [(order.uniform(*PAUSE_S), order.choice(KINDS)) for _ in range(args.requests)]
 torch.cuda.reset_peak_memory_stats()
-latency = []
-for i, pause in enumerate(pauses):
+latency, peaks = [], []
+for i, (pause, kind) in enumerate(plan):
     time.sleep(pause - SIGNAL_S)
     if managed:
-        managed.signal()  # the prompt is being typed
-    time.sleep(SIGNAL_S)
+        managed.signal(KINDS.index(kind))
+    if args.wake:
+        until = time.perf_counter() + SIGNAL_S
+        while time.perf_counter() < until:
+            wake.to("cuda", non_blocking=True)
+            torch.cuda.synchronize()
+    else:
+        time.sleep(SIGNAL_S)
+    before = torch.cuda.max_memory_allocated()
     start = time.perf_counter()
-    image = pipe(PROMPTS[i % len(PROMPTS)], num_inference_steps=1, guidance_scale=0.0, generator=torch.manual_seed(i)).images[0]
+    request(kind, i)
+    torch.cuda.synchronize()
     latency.append(time.perf_counter() - start)
+    peaks.append(max(before, torch.cuda.max_memory_allocated()))
     if managed:
         managed.done()
-    if i == 0:
-        image.save(Path(__file__).parent / "results" / f"first-{args.mode}{args.budget or ''}.png")
 
-steady = sorted(latency[WARMUP:])
+def median(v):
+    v = sorted(v)
+    return round(v[len(v) // 2], 4) if v else None
+
+steady = [(k, t) for (_, k), t in list(zip(plan, latency))[WARMUP:]]
 out = dict(
-    mode=args.mode, budget_gib=args.budget, latency_s=[round(x, 4) for x in latency],
-    median_s=round(steady[len(steady) // 2], 4), p90_s=round(steady[int(len(steady) * 0.9)], 4), first_s=round(latency[0], 4),
+    mode=args.mode, wake=args.wake, budget_gib=args.budget, block_mib=args.block, units=len(managed.names) if managed else None, began_with_history=began_before,
+    first_s=round(sum(latency[:WARMUP]) / WARMUP, 4), kinds=[k for _, k in plan], latency_s=[round(x, 4) for x in latency],
+    median_s=median([t for _, t in steady]), p90_s=round(sorted(t for _, t in steady)[int(len(steady) * 0.9)], 4),
+    by_kind_s={kind: median([t for k, t in steady if k == kind]) for kind in KINDS},
     peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3),
-    reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3),
-    stage_median_s={k: round(sorted(v[WARMUP:])[len(v[WARMUP:]) // 2], 4) for k, v in stages.items()},
+    peak_after_gib=[round(x / 2**30, 3) for x in peaks],  # the running peak after each request: which one raised it reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3),
 )
 if managed:
     facts = managed.facts()
     out["loads"] = sum(f["kind"] == "loaded" for f in facts)
-    out["loads_by"] = {by: sum(f["kind"] == "loaded" and f["by"] == by for f in facts) for by in ("use", "plan", "prefetch")}
     out["misses"] = sum(f["kind"] == "used" and not f["ready"] for f in facts)
-    (Path(__file__).parent / "results" / f"facts-{args.budget}.jsonl").write_text("\n".join(json.dumps(f) for f in facts), encoding="utf-8")
+    (Path(__file__).parent / "results" / f"facts-{args.budget}{'' if args.block is None else f'-b{args.block:g}'}.jsonl").write_text("\n".join(json.dumps(f) for f in facts), encoding="utf-8")
     managed.close()
 print(json.dumps(out))

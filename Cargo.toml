@@ -2,7 +2,7 @@
 name = "predictive-offloading"
 version = "0.1.0"
 edition = "2021"
-description = "What to load, where and when: statistics, lateness, memory admission, the cyclic prefetch pipeline and the event schedule"
+description = "Predictive and adaptive offloading for any neural network: what to load, where and when, from the history of uses"
 publish = false
 
 [dependencies]

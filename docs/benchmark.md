@@ -3,7 +3,7 @@
 Three models share one card. They are SD-Turbo (an image, 512×512, 1 step), Whisper small (10 s of speech) and BLIP base (a
 caption), fp16. 60 requests in a random order with pauses of 1.5 to 4 s, a signal 1 s before each, the first 12
 dropped. In the second before each request 64 MiB are copied to the card over and over, in every mode, so that no mode meets a card that
-slowed down in the pause. RTX 4060 Laptop 8 GB, Diffusers 0.35.2. One run of each row unless said. The script is [bench/mixed.py](../bench/mixed.py),
+slowed down in the pause. RTX 4060 Laptop 8 GB, Diffusers 0.35.2. One run of each row unless said. The script is [bench/run.py](../bench/run.py),
 results in [bench/results/](../bench/results).
 
 ![median latency at about the same peak video memory, one panel per model](../bench/results/three-models.png)

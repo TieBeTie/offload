@@ -1,5 +1,5 @@
 [package]
-name = "predictive-offloading-python"
+name = "predictive-offloading-binding"
 version = "0.1.0"
 edition = "2021"
 description = "Python binding of offload: units loaded and unloaded by your own callables"

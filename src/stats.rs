@@ -1,7 +1,6 @@
-//! Measured costs and how they are estimated. An observation is one call (a block read, a copy, a load) or, through
-//! `Batched`, one batch (a chunk, a phrase, a pass of blocks): its sum. The estimate is set in the configuration:
-//! the median for the typical case, a quantile or Max for a guarded cost (wan-dit-lab's guarded profile takes the
-//! maximum of loads and the minimum of compute), EWMA to follow a drift.
+//! Measured costs and how they are estimated. An observation is one call (a block read, a copy, a load). The
+//! estimate is set in the configuration: the median for the typical case, a quantile or Max for a guarded cost, EWMA
+//! to follow a drift.
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -88,38 +87,5 @@ impl Series {
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
-    }
-}
-
-/// Per-batch statistics: the values of a batch add up, and the batch's sum is one observation of its series.
-#[derive(Clone, Debug)]
-pub struct Batched {
-    series: Series,
-    open: f64,
-    count: usize,
-}
-
-impl Batched {
-    pub fn new(series: Series) -> Self {
-        Self { series, open: 0.0, count: 0 }
-    }
-
-    pub fn add(&mut self, x: f64) {
-        if x.is_finite() {
-            self.open += x;
-            self.count += 1;
-        }
-    }
-
-    /// The batch is over; an empty one is not an observation.
-    pub fn end_batch(&mut self) {
-        if self.count > 0 {
-            self.series.observe(self.open);
-        }
-        (self.open, self.count) = (0.0, 0);
-    }
-
-    pub fn series(&self) -> &Series {
-        &self.series
     }
 }
