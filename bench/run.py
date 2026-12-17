@@ -30,6 +30,7 @@ p.add_argument("--requests", type=int, default=REQUESTS)
 p.add_argument("--block", type=float, default=None, help="offload: a module larger than this many MiB is managed as its blocks")
 p.add_argument("--wake", action="store_true", help="copy 64 MiB to the card over and over in the second before each request, "
                "as a load ahead would: does a card that was just busy answer faster?")
+p.add_argument("--stay", type=float, default=0.0, help="offload: the planner's stay (rule 8)")
 p.add_argument("--history", default=None, help="offload: a file with what the last run learned, read now and written at the end")
 args = p.parse_args()
 
@@ -62,7 +63,7 @@ else:
     import predictive_offloading
     modules = dict(text_encoder=pipe.text_encoder, unet=pipe.unet, vae=pipe.vae, whisper=whisper, blip=blip)
     managed = predictive_offloading.manage(modules, vram_budget=int(args.budget * 2**30), held=["whisper", "blip"], history=args.history,
-                                          block_bytes=None if args.block is None else int(args.block * 2**20))
+                                          block_bytes=None if args.block is None else int(args.block * 2**20), stay=args.stay)
 
 
 def on_card(name, model, call):

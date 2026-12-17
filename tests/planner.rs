@@ -725,3 +725,43 @@ fn how_late_a_unit_came_is_how_much_earlier_it_is_begun() {
     let text = serde_json::to_string(&p.history()).unwrap();
     assert!(text.contains("leads"), "the next run begins with it");
 }
+
+/// 2026-12-17, blocks under a budget: in the second before an image most loads left unused. A block due in half a
+/// second has no chance within its load of 0.1 s, so its loss was 0 and a load ahead that may be used at all took
+/// its place, then the block was loaded again, late. A unit due sooner does not leave for one due later: the signal
+/// gives each its time.
+#[test]
+fn a_unit_due_sooner_does_not_leave_for_one_due_later() {
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    let loads = [0.1, 2.5];
+    // room for one of the two
+    let step = |p: &mut Planner, now: f64| {
+        let held: isize = (0..2).filter(|&u| p.is_loaded(u)).count() as isize * 100;
+        let made = plan(p, now, 100 - held);
+        for &u in &made.unload {
+            p.unloaded(u);
+        }
+        for &u in &made.load {
+            p.loaded(u, loads[u]);
+        }
+        made
+    };
+    // a signal and 1 s later unit 0. Unit 1 comes 3 s after every other signal and 15 s after the rest, so it does
+    // not simply follow unit 0
+    for k in 0..16u64 {
+        let t = 20.0 * k as f64;
+        p.signal(t, 7);
+        p.want(t + 1.0, 0, 2 * k);
+        step(&mut p, t + 1.0);
+        let at = t + if k % 2 == 0 { 3.0 } else { 15.0 };
+        p.want(at, 1, 2 * k + 1);
+        step(&mut p, at);
+    }
+    p.want(318.0, 0, 100);
+    step(&mut p, 318.0);
+    assert!(p.is_loaded(0) && !p.is_loaded(1));
+    p.signal(320.0, 7);
+    // 0.6 s after the signal: unit 1 may come within its load of 2.5 s, unit 0 is due in 0.4 s, outside its own of 0.1 s
+    let made = step(&mut p, 320.6);
+    assert!(made.unload.is_empty() && made.load.is_empty(), "unit 0 is due first and stays: {made:?}");
+}
