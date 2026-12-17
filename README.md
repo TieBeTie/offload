@@ -2,7 +2,7 @@
 
 # predictive-offloading
 
-Can offloading be **predictive** and **adaptive** for **any** neural network, and beat anything set by hand?
+Can offloading be **predictive** and **adaptive** for **any** neural network, and beat hand tuning?
 
 On three models, yes. Against Diffusers model offload at about the same peak video memory they answer
 
