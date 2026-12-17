@@ -413,20 +413,6 @@ impl Planner {
         }
     }
 
-    /// When the unit is due, s from `now`: its known use, else the soonest that a signal still open gives it, the
-    /// median of the delays it has not yet outlived. None: no signal tells.
-    fn due_in(&self, now: f64, i: usize) -> Option<f64> {
-        let u = &self.units[i];
-        if let Some(at) = u.next_at {
-            return Some((at - now).max(0.0));
-        }
-        u.signals
-            .values()
-            .filter(|s| s.delays.warm())
-            .filter_map(|s| s.delays.median_after(now - s.open?))
-            .reduce(f64::min)
-    }
-
     /// How much more wait must be expected for unit `i` before `victims` leave for it, s (0 or less: they may). An
     /// idle unit is rented by the wait of the one outside and bought back by its reload: it
     /// stays until that wait adds up to its reload, less by the trust in the forecast, 1 − the chance. A known or a
@@ -442,19 +428,15 @@ impl Planner {
     /// what leaves. None if it cannot fit. Two units with no room for both, one used right after
     /// the other: the later one leaves at the earlier one's use whatever is done now, so its leaving now costs
     /// nothing; and the later one in the earlier one's place saves nothing and makes the earlier one's load a wait.
-    /// A unit due sooner than `i` does not leave for it: its chance within its own load is still 0, yet it is the one
-    /// the request reaches first. A unit no signal times is due, on average, its horizon over its chance from now.
-    fn offer(&self, now: f64, views: &[View], i: usize, room: isize) -> Option<(f64, f64, Vec<usize>)> {
+    fn offer(&self, views: &[View], i: usize, room: isize) -> Option<(f64, f64, Vec<usize>)> {
         let short = views[i].bytes as i128 - room as i128;
         if short <= 0 {
             return Some((loss(&views[i], self.cfg.spare), 0.0, Vec::new()));
         }
-        let due = self.due_in(now, i).unwrap_or(self.horizon(i) / views[i].p);
         let mut seen = views.to_vec();
         for (v, view) in seen.iter_mut().enumerate() {
             if view.loaded && !view.busy {
                 view.p *= 1.0 - self.follows(v, i);
-                view.busy = self.due_in(now, v).is_some_and(|sooner| sooner < due);
             }
         }
         let spare = self.cfg.spare;
@@ -601,7 +583,7 @@ impl Planner {
         for i in candidates {
             // what leaves for it must be worth less by the margin of the load times (spare), else units of one worth
             // take each other's place by the noise of their measured loads
-            let Some((gain, cost, victims)) = self.offer(now, &views, i, room) else { continue };
+            let Some((gain, cost, victims)) = self.offer(&views, i, room) else { continue };
             let cost = cost * spare;
             if gain <= 0.0 {
                 continue;
@@ -637,7 +619,7 @@ impl Planner {
             if let Some(next) = u.next_at {
                 at(next - views[i].lead() * spare);
             }
-            let Some((gain, cost, victims)) = self.offer(now, views, i, room) else { continue };
+            let Some((gain, cost, victims)) = self.offer(views, i, room) else { continue };
             let due = self.due(views, i, &victims);
             if due > 0.0 && views[i].p > 0.0 {
                 at(now + due / views[i].p);

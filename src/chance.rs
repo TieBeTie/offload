@@ -105,15 +105,6 @@ impl Gaps {
         hit / alive
     }
 
-    /// The pause still to go, s, after `s` without a use: the median of the gaps longer than `s`, less `s`. None when
-    /// there is none, or when a use more often than not did not come at all.
-    pub fn median_after(&self, s: f64) -> Option<f64> {
-        let mut left: Vec<f64> = self.values.iter().copied().filter(|&g| g > s).collect();
-        left.sort_by(f64::total_cmp);
-        let g = *left.get(left.len().checked_sub(1)? / 2)?;
-        g.is_finite().then_some(g - s)
-    }
-
     /// The first pause at or after `from` at which `within(pause, t)` is above `p`, None if never. The chance is a
     /// step function of the pause that changes only where the pause reaches g − t or g, so those are the candidates.
     pub fn first_above(&self, from: f64, t: f64, p: f64) -> Option<f64> {
