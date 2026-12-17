@@ -796,3 +796,32 @@ fn of_units_that_lose_the_same_the_one_due_last_leaves() {
     }
     assert!(p.is_loaded(2) && p.is_loaded(1), "{:?}", (0..3).map(|u| p.is_loaded(u)).collect::<Vec<_>>());
 }
+
+/// 2026-12-17, blocks under a budget: an image request stood waiting for the blocks of its second half. Each began a
+/// load of its own before its use, but they are used 2 ms apart and a load takes 10 ms, and the loader is one: each
+/// waited for its load. The loader does one load at a time, so a unit begins early enough for those due after it too:
+/// from the last one back, begin = min(its use, the begin of the next) − its load.
+#[test]
+fn a_unit_begins_early_enough_for_those_due_after_it() {
+    let mut p = Planner::new(PlanCfg { default_load_s: 0.01, ..cfg() }, vec![unit(), unit(), unit()]).unwrap();
+    // the signal, then the three units 2 ms apart, all in memory
+    for k in 0..16u64 {
+        let t = 20.0 * k as f64;
+        p.signal(t, 7);
+        for u in 0..3 {
+            p.want(t + 1.0 + 0.002 * u as f64, u, k);
+            for &l in &plan(&mut p, t + 1.0 + 0.002 * u as f64, BIG).load {
+                p.loaded(l, 0.01);
+            }
+        }
+    }
+    for u in plan(&mut p, 310.0, -300).unload {
+        p.unloaded(u);
+    }
+    assert!((0..3).all(|u| !p.is_loaded(u)));
+    // alone, unit 0 would begin 15 ms before its use (its load and the margin of a signal). With two more behind it
+    // on the one loader it begins 30 ms + the margin before
+    p.signal(320.0, 7);
+    assert!(plan(&mut p, 320.95, BIG).load.is_empty(), "too early for any");
+    assert_eq!(plan(&mut p, 320.97, BIG).load, vec![0], "the first due begins, for the two after it");
+}
