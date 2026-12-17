@@ -1,4 +1,5 @@
-"""offload for PyTorch modules: `manage(modules, vram_budget)` keeps as many of them on the card as the budget holds,
+"""offload for PyTorch modules: `manage(modules, vram_budget)` keeps as many of them on the card as the budget holds
+beside what the computation itself takes there,
 loads the next one ahead from the history of their uses and sends away the one whose absence costs the least.
 
     with predictive_offloading.manage(pipe, vram_budget=2 << 30):
@@ -88,6 +89,8 @@ class Managed:
             for t, h in zip(ts, hs):
                 t.data = h
         self.stream = torch.cuda.Stream(self.device) if self.device.type == "cuda" else None
+        # the weights on the card now, and the most the computation was seen to take beside them: out of the budget
+        self.sizes, self.on_card, self.beside = sizes, 0, 0
         if max(sizes) > vram_budget:
             raise ValueError(f"the largest module takes {max(sizes)} bytes, the budget is {vram_budget}")
         self.core = predictive_offloading_core.Offload([(s, 0) for s in sizes], [vram_budget], self._load, self._unload, **cfg)
@@ -108,18 +111,33 @@ class Managed:
             for t, h in zip(self.tensors[unit], self.host[unit]):
                 t.data = h.to(self.device, non_blocking=True)
         self.stream.synchronize()  # the load is over when it returns: its time is what the planner measures
+        self.on_card += self.sizes[unit]
 
     def _unload(self, unit):
+        moved = self.tensors[unit] and self.tensors[unit][0].data.device.type == "cuda"
         for t, h in zip(self.tensors[unit], self.host[unit]):
             t.data = h
+        if moved:
+            self.on_card -= self.sizes[unit]
+
+    def _measure(self):
+        """What the card holds beside the weights, at a use: the budget is of both, so the planner is told."""
+        if self.stream is None:
+            return
+        beside = torch.cuda.memory_allocated(self.device) - self.on_card
+        if beside > self.beside:
+            self.beside = beside
+            self.core.other(0, beside)
 
     def acquire(self, unit):
         """The use of a module: whatever this thread held is let go first, so it may leave to make room."""
         self.release()
+        self._measure()
         self.guard = self.notifier.wait(unit, self.batch)
 
     def release(self):
         if self.guard is not None:
+            self._measure()
             self.guard.release()
             self.guard = None
 

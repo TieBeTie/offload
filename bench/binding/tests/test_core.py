@@ -40,6 +40,25 @@ class Core(unittest.TestCase):
         self.assertEqual(fake.loads, [0])
         off.close()
 
+    def test_what_the_computation_takes_is_out_of_the_budget(self):
+        """2026-12-17: «бюджет это с активациями вместе»: 250 MB hold two units of 100 MB until the computation is
+        told to take 100 MB of them."""
+        fake = Fake(0.02)
+        off = start(fake, 2, 250)
+        n = off.notifier()
+        for batch, unit in enumerate([0, 1, 0, 1]):
+            with n.wait(unit, batch):
+                pass
+        self.assertEqual(fake.peak, 2)
+        off.other(0, 100 * MB)
+        fake.peak = 0
+        for batch, unit in enumerate([0, 1, 0, 1], 4):
+            with n.wait(unit, batch):
+                pass
+            time.sleep(0.1)
+        self.assertEqual(fake.peak, 1, "never both again: 100 MB of weights and 100 MB of the computation in 250 MB")
+        off.close()
+
     def test_a_short_budget_sends_the_other_unit_away(self):
         fake = Fake(0.02)
         off = start(fake, 2, 150)

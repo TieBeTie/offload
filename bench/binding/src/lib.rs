@@ -1,6 +1,6 @@
 //! The Python binding: `predictive_offloading_core.Offload(units, budgets, load, unload)`. Each unit's load and unload are Python
-//! callables, called on the library's threads; a pool's headroom is its budget less the bytes of the units in it, so
-//! the scheduler never asks the interpreter for it. A `wait` leaves the interpreter free while it blocks.
+//! callables, called on the library's threads; a pool's headroom is its budget less the bytes of the units in it and
+//! what the caller says the computation takes (`other`), so the scheduler never asks the interpreter for it. A `wait` leaves the interpreter free while it blocks.
 use predictive_offloading::chance::GapsCfg;
 use predictive_offloading::planner::{History, PlanCfg, UnitCfg};
 use predictive_offloading::run::{Backend, By, Event, Fact, Guard, Notifier, Offload, RunCfg, Why};
@@ -18,6 +18,8 @@ struct Callables {
     units: Vec<UnitCfg>,
     budgets: Vec<isize>,
     held: Vec<AtomicIsize>,
+    /// what else lives in each pool, as the caller measured it: the activations of the computation
+    other: Vec<AtomicIsize>,
 }
 
 impl Backend for Callables {
@@ -35,13 +37,14 @@ impl Backend for Callables {
         self.held[self.units[unit].pool].fetch_sub(self.units[unit].bytes as isize, SeqCst);
     }
     fn headroom(&self, pool: usize) -> isize {
-        self.budgets[pool] - self.held[pool].load(SeqCst)
+        self.budgets[pool] - self.held[pool].load(SeqCst) - self.other[pool].load(SeqCst)
     }
 }
 
 #[pyclass(name = "Offload")]
 struct PyOffload {
     inner: Option<Offload>,
+    backend: Arc<Callables>,
     facts: Arc<Mutex<Vec<(f64, Fact)>>>,
 }
 
@@ -87,16 +90,24 @@ impl PyOffload {
             loaders,
         };
         let held = budgets.iter().map(|_| AtomicIsize::new(0)).collect();
-        let backend = Arc::new(Callables { load, unload, units: units.clone(), budgets, held });
+        let other = budgets.iter().map(|_| AtomicIsize::new(0)).collect();
+        let backend = Arc::new(Callables { load, unload, units: units.clone(), budgets, held, other });
         let facts = Arc::new(Mutex::new(Vec::new()));
         let (sink, born) = (facts.clone(), Instant::now());
         let observe = Arc::new(move |f: Fact| sink.lock().unwrap().push((born.elapsed().as_secs_f64(), f)));
-        let inner = Offload::start_from(cfg, units, backend, Some(observe), history.as_ref()).map_err(PyValueError::new_err)?;
-        Ok(Self { inner: Some(inner), facts })
+        let inner = Offload::start_from(cfg, units, backend.clone(), Some(observe), history.as_ref()).map_err(PyValueError::new_err)?;
+        Ok(Self { inner: Some(inner), backend, facts })
     }
 
     fn notifier(&self) -> PyResult<PyNotifier> {
         Ok(PyNotifier { n: Mutex::new(self.live()?.notifier()) })
+    }
+
+    /// The pool also holds `bytes` that are not units (what the computation allocates): they are out of its budget.
+    fn other(&self, pool: usize, bytes: isize) -> PyResult<()> {
+        let slot = self.backend.other.get(pool).ok_or_else(|| PyValueError::new_err(format!("no pool {pool}")))?;
+        slot.store(bytes, SeqCst);
+        Ok(())
     }
 
     fn resident(&self, unit: usize) -> PyResult<bool> {
