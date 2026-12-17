@@ -2,9 +2,7 @@
 
 # predictive-offloading
 
-**Predictive** and **adaptive** offloading for **any** neural network.
-
-In general, can the next use of **any** neural network be **predicted** well enough to load it in advance?
+Can offloading be **predictive** and **adaptive** for **any** neural network, and beat anything set by hand?
 
 On three models, yes. Against Diffusers model offload at about the same peak video memory they answer
 
