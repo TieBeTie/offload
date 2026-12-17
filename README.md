@@ -2,12 +2,14 @@
 
 # predictive-offloading
 
+**Predictive** and **adaptive** offloading for **any** neural network.
+
 In general, can the next use of **any** neural network be **predicted** well enough to load it in advance?
 
 On three models, yes. Against Diffusers model offload at about the same peak video memory they answer
 
 ```math
-\underbrace{3.5\times}_{\text{SD-Turbo}}\qquad\underbrace{1.5\times}_{\text{Whisper small}}\qquad\underbrace{2.8\times}_{\text{BLIP base}}\qquad\text{faster.}
+\underbrace{3.4\times}_{\text{SD-Turbo}}\qquad\underbrace{1.6\times}_{\text{Whisper small}}\qquad\underbrace{2.7\times}_{\text{BLIP base}}\qquad\text{faster.}
 ```
 
 ![median latency at about the same peak video memory, one panel per model](bench/results/three-models.png)
@@ -25,7 +27,7 @@ Choose a plan of loads and evictions that makes the uses wait as little as possi
 \mathrm{active}(r)\Rightarrow\text{we do not evict}.
 ```
 
-The order of the uses is not known in advance, so the library **predicts** the next use **from the history**.
+The order of the uses is not known in advance, so the library **predicts** the next use **from the history** and **adapts** as the load changes.
 
 ## Why heuristics?
 
@@ -42,7 +44,7 @@ Measured on the text encoder and UNet of SD-Turbo, the plan for 3 resources. No 
 
 ## Model
 
-Consider the resources of several networks. A resource is a block of weights, a graph or a whole model.
+Consider the resources of several networks. A resource is a block of weights, and the library is not told which network it belongs to.
 
 ```math
 \underbrace{\mathcal R}_{\text{resources}},\qquad
@@ -51,7 +53,7 @@ Consider the resources of several networks. A resource is a block of weights, a 
 \mathrm{SSD}\rightleftarrows\mathrm{RAM}\rightleftarrows\mathrm{VRAM}.
 ```
 
-Now consider the history of the uses of a resource.
+Now consider the history of the uses of a resource. It has two stages, **calibration** from a saved run at the start, then **adaptation** as old gaps fade.
 
 ```math
 \underbrace{g_1,\ldots,g_k}_{\text{gaps between uses}},\qquad
@@ -109,5 +111,6 @@ The library is Rust. A Python binding exists only for the comparison with Diffus
 
 - The bundled device backend is CUDA only.
 - One card, one run of each mode in the measurement above.
-- Below the size of the largest network the budget cannot be held, the peak is that network.
+- The budget counts weights. What a request computes comes on top, 0.63 GiB for an image.
+- Diffusers leaf group offload makes an image as fast in half the memory.
 - Used in one application so far (Daimo). The API may change.
