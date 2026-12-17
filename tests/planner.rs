@@ -796,3 +796,101 @@ fn of_units_that_lose_the_same_the_one_due_last_leaves() {
     }
     assert!(p.is_loaded(2) && p.is_loaded(1), "{:?}", (0..3).map(|u| p.is_loaded(u)).collect::<Vec<_>>());
 }
+
+/// The one loader of the model clock: the loads handed to it, the one on its way with the time it lands, and the
+/// wake the last plan asked for.
+struct Loader {
+    n: usize,
+    room: isize,
+    load: f64,
+    queue: std::collections::VecDeque<usize>,
+    landing: Option<(f64, usize)>,
+    wake: Option<f64>,
+    /// the unit the request stands waiting for: it is taken the moment it lands
+    awaited: Option<usize>,
+}
+
+impl Loader {
+    /// The plan at `now`, its unloads done at once and its loads handed to the loader.
+    fn step(&mut self, p: &mut Planner, now: f64) {
+        let held: isize = (0..self.n).filter(|&u| p.is_loaded(u)).count() as isize * 100;
+        let made = p.plan(now, &[self.room - held]);
+        for &u in &made.unload {
+            p.unloaded(u);
+        }
+        self.queue.extend(made.load.iter().copied());
+        if self.landing.is_none() {
+            self.landing = self.queue.pop_front().map(|u| (now + self.load, u));
+        }
+        self.wake = made.wake_at;
+    }
+
+    /// The loads that land and the wakes up to `t`.
+    fn run_to(&mut self, p: &mut Planner, t: f64) {
+        loop {
+            let next = [self.landing.map(|l| l.0), self.wake].into_iter().flatten().fold(f64::INFINITY, f64::min);
+            if next > t {
+                break;
+            }
+            if let Some((at, u)) = self.landing.filter(|l| l.0 <= next) {
+                self.landing = None;
+                p.loaded(u, self.load);
+                if self.awaited == Some(u) {
+                    p.set_busy(u, true);
+                }
+                self.step(p, at);
+            } else {
+                self.wake = None;
+                self.step(p, next);
+            }
+        }
+    }
+}
+
+/// One request after another over units that do not all fit, on a model clock: a signal, 1 s later the units in
+/// order, each computed for `compute` s; one loader, a load takes `load` s. What the requests waited, by request.
+fn conveyor(p: &mut Planner, n: usize, room: isize, compute: f64, load: f64, rounds: usize) -> Vec<f64> {
+    let mut l = Loader { n, room, load, queue: Default::default(), landing: None, wake: None, awaited: None };
+    let mut waits = Vec::new();
+    for k in 0..rounds {
+        let start = 30.0 * k as f64;
+        l.run_to(p, start);
+        p.signal(start, 7);
+        l.step(p, start);
+        let (mut t, mut waited) = (start + 1.0, 0.0);
+        for u in 0..n {
+            l.run_to(p, t);
+            p.want(t, u, k as u64);
+            if p.is_loaded(u) {
+                p.set_busy(u, true);
+            }
+            l.awaited = Some(u);
+            l.step(p, t);
+            let asked = t;
+            while !p.is_loaded(u) {
+                t = l.landing.expect("a wanted unit is on the loader").0;
+                l.run_to(p, t);
+            }
+            l.awaited = None;
+            waited += t - asked;
+            t += compute;
+            l.run_to(p, t);
+            p.set_busy(u, false);
+            l.step(p, t);
+        }
+        waits.push(waited);
+    }
+    waits
+}
+
+/// 2026-12-17, blocks under a budget: the blocks of an image do not all fit, and the request waited 0.19 s for those
+/// of its second half, each loaded at its use, while the loader stood idle as the first half was computed. A load is
+/// shorter than a computation here: once the order is learned, the place of a unit that was computed is taken by the
+/// next one in the order, and the request does not wait.
+#[test]
+fn the_place_of_a_unit_that_was_computed_is_taken_by_the_next_in_the_order() {
+    let mut p = Planner::new(PlanCfg { default_load_s: 0.004, ..cfg() }, vec![unit(); 12]).unwrap();
+    let waits = conveyor(&mut p, 12, 600, 0.010, 0.004, 24);
+    let last = waits[waits.len() - 4..].iter().cloned().fold(0.0, f64::max);
+    assert!(last < 0.004, "a request waits less than one load: {:?}", waits.iter().map(|w| (w * 1000.0).round()).collect::<Vec<_>>());
+}

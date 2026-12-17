@@ -425,10 +425,11 @@ impl Planner {
     }
 
     /// How surely `later` is used after `earlier` and not the other way: P(it follows a use of `earlier` sooner than
-    /// `earlier` has ever followed a use of it). 0 until both delays are learned.
+    /// `earlier` has ever followed a use of it). 0 until both delays are learned, and 0 once `earlier` has had its
+    /// turn: it was used and `later` has not been since, so `later` is the next of the two.
     fn follows(&self, later: usize, earlier: usize) -> f64 {
         let (l, e) = (&self.units[later], &self.units[earlier]);
-        let after = l.signals.get(&Self::use_kind(earlier)).filter(|s| s.delays.warm());
+        let after = l.signals.get(&Self::use_kind(earlier)).filter(|s| s.delays.warm() && s.open.is_none());
         let back = e.signals.get(&Self::use_kind(later)).and_then(|s| s.delays.least());
         match (after, back) {
             (Some(s), Some(back)) => s.delays.within(0.0, back),
