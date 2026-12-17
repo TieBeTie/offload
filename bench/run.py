@@ -129,6 +129,9 @@ out = dict(
 )
 if managed:
     facts = managed.facts()
+    for f in facts:
+        if "unit" in f:
+            f["bytes"] = managed.sizes[f["unit"]]
     out["loads"] = sum(f["kind"] == "loaded" for f in facts)
     out["misses"] = sum(f["kind"] == "used" and not f["ready"] for f in facts)
     # the two sides of the plan, both in time. Late: how long a request stood waiting for its blocks, the sum of the
