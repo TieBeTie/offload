@@ -106,6 +106,9 @@ pub struct UnitHistory {
     pub gaps: Vec<Option<f64>>,
     /// the delays after each signal, by its kind
     pub signals: Vec<(u32, Vec<Option<f64>>)>,
+    /// its loads, each longer by how late it came to its use: how far ahead it is begun
+    #[serde(default)]
+    pub leads: Vec<f64>,
     /// the uses that found it gone after the plan sent it away: a unit nothing announces in time is known by them,
     /// and the next run keeps it from its start
     #[serde(default)]
@@ -144,6 +147,11 @@ struct Unit {
     sent_away: bool,
     /// its last load failed: not loaded by the plan again until it is asked for anew (switched on, or a use)
     broken: bool,
+    /// when its load in flight was begun, and when a use first asked for it while it was not in memory
+    began: Option<f64>,
+    needed: Option<f64>,
+    /// each load and how late it came to its use, together: the unit is begun the largest of the last ones ahead
+    leads: Series,
     /// uses that found it gone after the plan sent it away: its loss weighs 1 + misses, the multiplier of the
     /// constraint "no miss", raised by one at each
     misses: u32,
@@ -179,6 +187,9 @@ impl Planner {
                 off: false,
                 sent_away: false,
                 broken: false,
+                began: None,
+                needed: None,
+                leads: Series::new(cfg.load_window, Estimate::Max),
                 misses: 0,
                 owed: 0.0,
                 chance_then: 0.0,
@@ -228,6 +239,9 @@ impl Planner {
         self.used(now, unit, batch);
         let u = &mut self.units[unit];
         u.wanted = !u.loaded;
+        if !u.loaded {
+            u.needed.get_or_insert(now);
+        }
         (u.off, u.broken) = (false, false);
     }
 
@@ -266,6 +280,13 @@ impl Planner {
         let u = &mut self.units[unit];
         (u.loaded, u.loading, u.wanted, u.sent_away) = (true, false, false, false);
         u.loads.observe(took_s);
+        // begun ahead and still late, by what was left of the load when the use came. A load in time adds nothing,
+        // nor does one the use itself began: nothing announced that one, so beginning earlier is not what it lacks
+        let late = match (u.began.take(), u.needed.take()) {
+            (Some(began), Some(needed)) if began < needed => (began + took_s - needed).max(0.0),
+            _ => 0.0,
+        };
+        u.leads.observe(took_s + late);
     }
 
     pub fn failed(&mut self, unit: usize) {
@@ -289,6 +310,12 @@ impl Planner {
 
     pub fn load_s(&self, unit: usize) -> f64 {
         self.units[unit].loads.estimate().unwrap_or(self.cfg.default_load_s)
+    }
+
+    /// How far ahead of its use the unit is begun, s: its load and how late it came, the largest of the last loads.
+    /// A little late moves it a little, very late moves it far, and loads in time bring it back to its load.
+    pub fn horizon(&self, unit: usize) -> f64 {
+        self.units[unit].leads.estimate().unwrap_or_else(|| self.load_s(unit))
     }
 
     pub fn gaps(&self, unit: usize) -> usize {
@@ -326,7 +353,7 @@ impl Planner {
             .map(|u| {
                 let mut signals: Vec<_> = u.signals.iter().map(|(&kind, s)| (kind, seen(&s.delays))).collect();
                 signals.sort_by_key(|s| s.0);
-                UnitHistory { loads: u.loads.values().collect(), gaps: seen(&u.gaps), signals, misses: u.misses }
+                UnitHistory { loads: u.loads.values().collect(), gaps: seen(&u.gaps), signals, leads: u.leads.values().collect(), misses: u.misses }
             })
             .collect();
         History { units }
@@ -341,6 +368,7 @@ impl Planner {
         let gaps = self.cfg.gaps;
         for (u, h) in self.units.iter_mut().zip(&history.units) {
             h.loads.iter().for_each(|&x| u.loads.observe(x));
+            h.leads.iter().for_each(|&x| u.leads.observe(x));
             u.misses += h.misses;
             h.gaps.iter().for_each(|g| u.gaps.observe(g.unwrap_or(f64::INFINITY)));
             for (kind, delays) in &h.signals {
@@ -426,14 +454,14 @@ impl Planner {
         if (u32::MAX - kind) as usize >= self.units.len() { self.cfg.spare } else { 1.0 }
     }
 
-    /// P(used within the load it is trusted with) at `now`; after a signal the caller sent, within that · spare. The
-    /// load is longer by each miss, so a unit that came late is announced by an earlier use than the one before it.
+    /// P(used within its horizon) at `now`; after a signal the caller sent, within that · spare. A unit that came
+    /// late has a longer horizon, so an earlier use announces it than the one before it.
     fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
         if self.cold(i) {
             return 1.0;
         }
-        let t = self.load_s(i) * self.weight(i);
+        let t = self.horizon(i);
         let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
         u.signals.iter().filter_map(|(&kind, s)| s.open.map(|at| s.delays.within(now - at, t * self.margin(kind)))).fold(own, f64::max)
     }
@@ -511,6 +539,7 @@ impl Planner {
         };
         let start = |i: usize, units: &mut Vec<Unit>, views: &mut Vec<View>, room: &mut isize, out: &mut Plan| {
             units[i].loading = true;
+            units[i].began = Some(now);
             views[i].busy = true;
             *room -= units[i].cfg.bytes as isize;
             out.load.push(i);
@@ -586,7 +615,7 @@ impl Planner {
             if u.cfg.pool != pool || u.loaded || u.loading || u.off || u.broken {
                 continue;
             }
-            let load = views[i].lead();
+            let load = self.horizon(i);
             if let Some(next) = u.next_at {
                 at(next - views[i].lead() * spare);
             }

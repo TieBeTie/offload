@@ -70,7 +70,7 @@ pub enum By {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fact {
-    /// a load ended, `took_s` on its loader thread: who asked for it, and the last signal before it began with its age
+    /// a load ended, `took_s` since the plan asked for it: who asked for it, and the last signal before it began with its age
     Loaded { unit: usize, took_s: f64, headroom: isize, by: By, signal: Option<(u32, f64)> },
     Failed { unit: usize, took_s: f64 },
     Unloaded { unit: usize, why: Why, headroom: isize },
@@ -263,7 +263,7 @@ impl Offload {
             observe,
             signal: Mutex::new(None),
         });
-        let (jobs, job_rx) = channel::<usize>();
+        let (jobs, job_rx) = channel::<(usize, Instant)>();
         let (done, done_rx) = channel::<(usize, Result<(), String>, f64)>();
         let job_rx = Arc::new(Mutex::new(job_rx));
         for i in 0..cfg.loaders {
@@ -403,11 +403,11 @@ impl Drop for Guard {
     }
 }
 
-fn loader(shared: Arc<Shared>, jobs: Arc<Mutex<Receiver<usize>>>, done: Sender<(usize, Result<(), String>, f64)>) {
+/// A load takes from the moment the plan asked for it: the wait for a free loader is part of it.
+fn loader(shared: Arc<Shared>, jobs: Arc<Mutex<Receiver<(usize, Instant)>>>, done: Sender<(usize, Result<(), String>, f64)>) {
     loop {
         let job = jobs.lock().unwrap().recv();
-        let Ok(unit) = job else { return };
-        let t = Instant::now();
+        let Ok((unit, t)) = job else { return };
         let result = shared.backend.load(unit);
         if done.send((unit, result, t.elapsed().as_secs_f64())).is_err() {
             return;
@@ -421,7 +421,7 @@ fn schedule(
     mut planner: Planner,
     cfg: RunCfg,
     pool_of: Vec<usize>,
-    jobs: Sender<usize>,
+    jobs: Sender<(usize, Instant)>,
     done: Receiver<(usize, Result<(), String>, f64)>,
 ) -> History {
     let epoch = Instant::now();
@@ -525,7 +525,7 @@ fn schedule(
                 let signal = shared.signal.lock().unwrap().map(|(kind, at)| (kind, now.saturating_duration_since(at).as_secs_f64()));
                 began[u] = (asked[u].take().unwrap_or(By::Plan), signal);
                 shared.slots[u].set(LOADING);
-                if jobs.send(u).is_err() {
+                if jobs.send((u, Instant::now())).is_err() {
                     return planner.history();
                 }
             }

@@ -652,8 +652,8 @@ fn an_older_history_is_still_read() {
 
 /// 2026-12-17: «сначала мы за один блок notify делаем, потом, если он не успевает, берём за 2 блока». Three blocks
 /// used 1 s apart, the third loads in 1.5 s. The use of the second announces it 1 s ahead, too late; the use of the
-/// first, 2 s ahead, is outside its load time, so it waits for the pause to reach 0.5 s. After a miss the block is
-/// trusted with twice its load, and the use of the first block begins it at once.
+/// first, 2 s ahead, is outside its load time. Once it came 0.5 s late it is begun 0.5 s earlier, 2 s ahead, and the
+/// use of the first block begins it at once.
 #[test]
 fn a_block_that_came_late_is_announced_by_an_earlier_block() {
     let mut p = Planner::new(cfg(), vec![unit(), unit(), unit()]).unwrap();
@@ -683,12 +683,45 @@ fn a_block_that_came_late_is_announced_by_an_earlier_block() {
     p.used(500.0, 0, 5);
     assert!(plan(&mut p, 500.0, BIG).load.is_empty(), "no miss yet: 2 s ahead is outside its load of 1.5 s");
     p.used(501.0, 1, 5);
+    assert_eq!(plan(&mut p, 501.0, BIG).load, vec![2], "the second block announces it, 1 s ahead");
     p.want(502.0, 2, 5);
-    plan(&mut p, 502.0, BIG);
     p.loaded(2, 1.5);
+    assert_eq!(p.horizon(2), 2.0);
     assert_eq!(p.misses(2), 1);
     assert_eq!(short(&mut p, 503.0), vec![2]);
     p.unloaded(2);
     p.used(600.0, 0, 6);
-    assert_eq!(plan(&mut p, 600.0, BIG).load, vec![2], "after the miss the first block announces it");
+    assert_eq!(plan(&mut p, 600.0, BIG).load, vec![2], "it came late: the first block announces it");
+}
+
+/// 2026-12-17: «если мы чуть-чуть опоздали, это даёт статистике понимание, что надо чуть-чуть сдвинуться; если
+/// супер сильно опоздали, то мы раз и прыгаем». How far ahead a unit is begun is its load plus how late it came, the
+/// largest of the last loads: a little late moves it a little, very late moves it far, and loads that came in time
+/// bring it back.
+#[test]
+fn how_late_a_unit_came_is_how_much_earlier_it_is_begun() {
+    let mut p = Planner::new(cfg(), vec![unit()]).unwrap();
+    // begun `ahead` s before its use, a load of 1 s
+    let mut t = 0.0;
+    let mut round = |p: &mut Planner, ahead: f64| {
+        t += 100.0;
+        p.next(t, 0, 0.0);
+        assert_eq!(plan(p, t, BIG).load, vec![0]);
+        p.want(t + ahead, 0, t as u64);
+        p.loaded(0, 1.0);
+        assert_eq!(plan(p, t + 50.0, -1).unload, vec![0]);
+        p.unloaded(0);
+    };
+    round(&mut p, 1.0);
+    assert_eq!(p.horizon(0), 1.0, "in time");
+    round(&mut p, 0.9);
+    assert!((p.horizon(0) - 1.1).abs() < 1e-9, "0.1 s late: begun 0.1 s earlier");
+    round(&mut p, 0.2);
+    assert!((p.horizon(0) - 1.8).abs() < 1e-9, "0.8 s late: a jump");
+    for _ in 0..8 {
+        round(&mut p, 2.0);
+    }
+    assert_eq!(p.horizon(0), 1.0, "eight loads in time: back to its load");
+    let text = serde_json::to_string(&p.history()).unwrap();
+    assert!(text.contains("leads"), "the next run begins with it");
 }

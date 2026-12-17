@@ -7,7 +7,7 @@ use predictive_offloading::stats::Estimate;
 use std::time::Instant;
 
 fn main() {
-    for units in [3usize, 30, 300] {
+    for units in [3usize, 30, 65, 300] {
         let cfg = PlanCfg {
             gaps: GapsCfg { window: 16, half_life: f64::INFINITY, warm_after: 3 },
             load_window: 8,
