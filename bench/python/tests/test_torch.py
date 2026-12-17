@@ -44,6 +44,45 @@ class Torch(unittest.TestCase):
             loads = [f for f in m.facts() if f["kind"] == "loaded"]
             self.assertEqual(len(loads), 2)
 
+    def test_a_module_larger_than_the_budget_runs_as_blocks(self):
+        """2026-12-17: the comparison gave the UNet to the planner whole, so the budget could not go under its size.
+        Split into blocks, a module passes through a budget that holds one of them."""
+        model, x = nn.Sequential(linear(0), linear(1), linear(2)), torch.ones(1, 1024).half()
+        want = nn.Sequential(linear(0), linear(1), linear(2)).cuda()(x.cuda()).cpu()
+        with predictive_offloading.manage({"m": model}, vram_budget=size(model[0]) + 1024, block_bytes=size(model[0])) as m:
+            self.assertEqual(m.names, ["m/0", "m/1", "m/2"])
+            for _ in range(3):
+                self.assertTrue(torch.equal(model(x.cuda()).cpu(), want))
+                self.assertEqual(m.resident(), ["m/2"])
+        self.assertEqual(next(model.parameters()).device.type, "cpu")
+
+    def test_a_list_of_modules_is_never_a_block(self):
+        """2026-12-17, SD-Turbo: `resnets` of a UNet block fitted the block size and became a unit, but a ModuleList is
+        never called, so nothing loaded it and its weights met the card's input on the host."""
+        class Tower(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = nn.ModuleList([linear(0), linear(1)])
+                self.head = nn.Sequential(linear(2), linear(3), linear(4))
+
+            def forward(self, x):
+                for layer in self.layers:
+                    x = layer(x)
+                return self.head(x)
+
+        model, x = Tower(), torch.ones(1, 1024).half().cuda()
+        with predictive_offloading.manage({"m": model}, vram_budget=3 * size(model.layers[0]) + 1024, block_bytes=2 * size(model.layers[0])) as m:
+            self.assertEqual(m.names, ["m/layers/0", "m/layers/1", "m/head/0", "m/head/1", "m/head/2"])
+            self.assertEqual(model(x).device.type, "cuda")
+
+    def test_a_module_run_as_blocks_still_tells_where_its_inputs_go(self):
+        """2026-12-17, SD-Turbo with blocks of 128 MiB: the VAE was divided, had no hook of its own, and Diffusers,
+        which asks a pipeline's first module for the device of the inputs, sent the prompt's tokens to the host."""
+        model = nn.Sequential(linear(0), linear(1))
+        with predictive_offloading.manage({"m": model}, vram_budget=64 << 20, block_bytes=size(model[0])):
+            self.assertEqual(model._hf_hook.execution_device.type, "cuda")
+        self.assertFalse(hasattr(model, "_hf_hook"))
+
     def test_the_modules_are_plain_again_after_the_block(self):
         a = linear(0)
         with predictive_offloading.manage({"a": a}, vram_budget=64 << 20):

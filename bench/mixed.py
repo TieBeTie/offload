@@ -27,6 +27,9 @@ p = argparse.ArgumentParser()
 p.add_argument("mode", choices=["cuda", "model", "resident", "leaf", "offload"])
 p.add_argument("--budget", type=float, default=0.0)
 p.add_argument("--requests", type=int, default=REQUESTS)
+p.add_argument("--block", type=float, default=None, help="offload: a module larger than this many MiB is managed as its blocks")
+p.add_argument("--wake", action="store_true", help="copy 64 MiB to the card over and over in the second before each request, "
+               "as a load ahead would: does a card that was just busy answer faster?")
 p.add_argument("--history", default=None, help="offload: a file with what the last run learned, read now and written at the end")
 args = p.parse_args()
 
@@ -58,7 +61,8 @@ elif args.mode == "leaf":
 else:
     import predictive_offloading
     modules = dict(text_encoder=pipe.text_encoder, unet=pipe.unet, vae=pipe.vae, whisper=whisper, blip=blip)
-    managed = predictive_offloading.manage(modules, vram_budget=int(args.budget * 2**30), held=["whisper", "blip"], history=args.history)
+    managed = predictive_offloading.manage(modules, vram_budget=int(args.budget * 2**30), held=["whisper", "blip"], history=args.history,
+                                          block_bytes=None if args.block is None else int(args.block * 2**20))
 
 
 def on_card(name, model, call):
@@ -83,19 +87,28 @@ def request(kind, i):
         return on_card("blip", blip, lambda: blip.generate(pixel_values=picture, max_new_tokens=20, do_sample=False))
 
 
+wake = torch.empty(64 << 20, dtype=torch.uint8).pin_memory() if args.wake else None
 order = random.Random(0)
 plan = [(order.uniform(*PAUSE_S), order.choice(KINDS)) for _ in range(args.requests)]
 torch.cuda.reset_peak_memory_stats()
-latency = []
+latency, peaks = [], []
 for i, (pause, kind) in enumerate(plan):
     time.sleep(pause - SIGNAL_S)
     if managed:
         managed.signal(KINDS.index(kind))
-    time.sleep(SIGNAL_S)
+    if args.wake:
+        until = time.perf_counter() + SIGNAL_S
+        while time.perf_counter() < until:
+            wake.to("cuda", non_blocking=True)
+            torch.cuda.synchronize()
+    else:
+        time.sleep(SIGNAL_S)
+    before = torch.cuda.max_memory_allocated()
     start = time.perf_counter()
     request(kind, i)
     torch.cuda.synchronize()
     latency.append(time.perf_counter() - start)
+    peaks.append(max(before, torch.cuda.max_memory_allocated()))
     if managed:
         managed.done()
 
@@ -105,16 +118,17 @@ def median(v):
 
 steady = [(k, t) for (_, k), t in list(zip(plan, latency))[WARMUP:]]
 out = dict(
-    mode=args.mode, budget_gib=args.budget, began_with_history=began_before,
+    mode=args.mode, wake=args.wake, budget_gib=args.budget, block_mib=args.block, units=len(managed.names) if managed else None, began_with_history=began_before,
     first_s=round(sum(latency[:WARMUP]) / WARMUP, 4), kinds=[k for _, k in plan], latency_s=[round(x, 4) for x in latency],
     median_s=median([t for _, t in steady]), p90_s=round(sorted(t for _, t in steady)[int(len(steady) * 0.9)], 4),
     by_kind_s={kind: median([t for k, t in steady if k == kind]) for kind in KINDS},
-    peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3), reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3),
+    peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3),
+    peak_after_gib=[round(x / 2**30, 3) for x in peaks],  # the running peak after each request: which one raised it reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3),
 )
 if managed:
     facts = managed.facts()
     out["loads"] = sum(f["kind"] == "loaded" for f in facts)
     out["misses"] = sum(f["kind"] == "used" and not f["ready"] for f in facts)
-    (Path(__file__).parent / "results" / f"mixed-facts-{args.budget}.jsonl").write_text("\n".join(json.dumps(f) for f in facts), encoding="utf-8")
+    (Path(__file__).parent / "results" / f"mixed-facts-{args.budget}{'' if args.block is None else f'-b{args.block:g}'}.jsonl").write_text("\n".join(json.dumps(f) for f in facts), encoding="utf-8")
     managed.close()
 print(json.dumps(out))

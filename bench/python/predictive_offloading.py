@@ -4,7 +4,8 @@ loads the next one ahead from the history of their uses and sends away the one w
     with predictive_offloading.manage(pipe, vram_budget=2 << 30):
         image = pipe("a fox in the snow", num_inference_steps=1, guidance_scale=0.0).images[0]
 
-A module is one unit. Its weights wait in pinned host memory; a load copies them to the card on a stream of its own,
+A module is one unit, or with `block_bytes` its blocks are: a module larger than that is given to the planner as its
+children, and theirs, down to blocks no larger than it. The planner does not know what a model is. Its weights wait in pinned host memory; a load copies them to the card on a stream of its own,
 on the library's loader thread, and an unload only drops the card's copy: nothing travels back.
 """
 import contextlib
@@ -18,6 +19,18 @@ import predictive_offloading_core
 
 def _bytes(module):
     return sum(t.numel() * t.element_size() for t in list(module.parameters()) + list(module.buffers()))
+
+
+def _blocks(name, module, block_bytes):
+    """The module as (name, block) pairs: itself if it is small enough or cannot be divided (it has no children with
+    weights, or weights of its own beside them), otherwise the blocks of its children, in their order. A list of
+    modules is always divided once a block size is given, whatever its size."""
+    children = [(n, c) for n, c in module.named_children() if _bytes(c)]
+    own = any(True for _ in module.parameters(recurse=False)) or any(True for _ in module.buffers(recurse=False))
+    listed = block_bytes is not None and isinstance(module, (torch.nn.ModuleList, torch.nn.ModuleDict))  # never called itself: only its members are
+    if not listed and (block_bytes is None or _bytes(module) <= block_bytes or not children or own):
+        return [(name, module)]
+    return [pair for n, c in children for pair in _blocks(f"{name}/{n}", c, block_bytes)]
 
 
 class _Hook(ModelHook):
@@ -39,18 +52,32 @@ class _Hook(ModelHook):
         return output
 
 
+class _Place(ModelHook):
+    """On a module run as blocks: it holds no unit, and only tells Diffusers where the inputs go."""
+
+    def __init__(self, managed):
+        self.managed = managed
+
+    @property
+    def execution_device(self):
+        return self.managed.device
+
+
 class Managed:
-    def __init__(self, modules, vram_budget, device="cuda", held=(), history=None, **cfg):
+    def __init__(self, modules, vram_budget, device="cuda", held=(), history=None, block_bytes=None, **cfg):
         """`held`: names of modules that get no hook on their forward and are held by name instead (`hold`): models
         whose `generate` calls their parts directly. `history`: a file that keeps what a run learned (load times,
         pauses, the delays after signals) for the next one: read here if it is there, written by `close`. It is of
-        these modules in this order."""
+        these modules in this order. `block_bytes`: a module larger than this is managed as its blocks, each a unit named
+        `module/child/...`, so the budget may be smaller than the module."""
         self.history = history
         if history is not None and os.path.exists(history):
             with open(history, encoding="utf-8") as f:
                 cfg["history"] = f.read()
         if hasattr(modules, "components"):  # a Diffusers pipeline
             modules = {k: v for k, v in modules.components.items() if isinstance(v, torch.nn.Module)}
+        whole = modules
+        modules = dict(pair for n, m in modules.items() for pair in _blocks(n, m, None if n in held else block_bytes))
         self.names, self.modules = list(modules), list(modules.values())
         self.device, self.batch, self.guard = torch.device(device), 0, None
         sizes = [_bytes(m) for m in self.modules]
@@ -69,6 +96,10 @@ class Managed:
         for unit, module in enumerate(self.modules):
             if self.names[unit] not in held:
                 add_hook_to_module(module, _Hook(self, unit))
+        for name, module in whole.items():
+            if name not in modules and name not in held:  # divided: its blocks carry the units
+                add_hook_to_module(module, _Place(self))
+                self.hooked.append(module)
 
     def _load(self, unit):
         if self.stream is None:
