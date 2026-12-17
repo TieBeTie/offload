@@ -447,27 +447,6 @@ impl Planner {
             .reduce(f64::min)
     }
 
-    /// How far ahead of its use each unit is begun at `now`, s. The loader does one load at a time, so a unit out of
-    /// memory begins early enough for those due after it too: from the last one due back,
-    /// begin = min(its use, the begin of the next) − its horizon. A unit no signal tells of begins its horizon ahead.
-    fn reach(&self, now: f64) -> Vec<f64> {
-        let mut reach: Vec<f64> = (0..self.units.len()).map(|i| self.horizon(i)).collect();
-        let mut due: Vec<(f64, usize)> = self
-            .units
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| !u.loaded && !u.loading && !u.off && !u.broken)
-            .filter_map(|(i, _)| Some((self.due_in(now, i)?, i)))
-            .collect();
-        due.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut next = f64::INFINITY;
-        for (d, i) in due {
-            next = d.min(next) - reach[i];
-            reach[i] = d - next;
-        }
-        reach
-    }
-
     /// How much more wait must be expected for unit `i` before `victims` leave for it, s (0 or less: they may). An
     /// idle unit is rented by the wait of the one outside and bought back by its reload: it
     /// stays until that wait adds up to its reload, less by the trust in the forecast, 1 − the chance. A known or a
@@ -483,9 +462,7 @@ impl Planner {
     /// what leaves. None if it cannot fit. Two units with no room for both, one used right after
     /// the other: the later one leaves at the earlier one's use whatever is done now, so its leaving now costs
     /// nothing; and the later one in the earlier one's place saves nothing and makes the earlier one's load a wait.
-    /// What may leave is weighed over the same time ahead as the unit it leaves for (`reach`), else a unit begun
-    /// early for those behind it would outweigh one of the same worth in memory.
-    fn offer(&self, now: f64, reach: &[f64], views: &[View], i: usize, room: isize) -> Option<(f64, f64, Vec<usize>)> {
+    fn offer(&self, views: &[View], i: usize, room: isize) -> Option<(f64, f64, Vec<usize>)> {
         let short = views[i].bytes as i128 - room as i128;
         if short <= 0 {
             return Some((loss(&views[i], self.cfg.spare), 0.0, Vec::new()));
@@ -493,9 +470,6 @@ impl Planner {
         let mut seen = views.to_vec();
         for (v, view) in seen.iter_mut().enumerate() {
             if view.loaded && !view.busy {
-                if reach[i] > reach[v] {
-                    view.p = self.chance(now, v, reach[i]);
-                }
                 view.p *= 1.0 - self.follows(v, i);
             }
         }
@@ -514,19 +488,19 @@ impl Planner {
         if (u32::MAX - kind) as usize >= self.units.len() { self.cfg.spare } else { 1.0 }
     }
 
-    /// P(used within `t`, how far ahead it is begun) at `now`; after a signal the caller sent, within that · spare.
-    /// A unit that came late is begun farther ahead, so an earlier use announces it than the one before it.
-    fn chance(&self, now: f64, i: usize, t: f64) -> f64 {
+    /// P(used within its horizon) at `now`; after a signal the caller sent, within that · spare. A unit that came
+    /// late has a longer horizon, so an earlier use announces it than the one before it.
+    fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
         if self.cold(i) {
             return 1.0;
         }
+        let t = self.horizon(i);
         let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
         u.signals.iter().filter_map(|(&kind, s)| s.open.map(|at| s.delays.within(now - at, t * self.margin(kind)))).fold(own, f64::max)
     }
 
     fn views(&self, now: f64) -> Vec<View> {
-        let reach = self.reach(now);
         (0..self.units.len())
             .map(|i| {
                 let u = &self.units[i];
@@ -537,7 +511,7 @@ impl Planner {
                     busy: u.busy || u.loading,
                     next_s: u.next_at.map(|at| at - now),
                     due_s: self.due_in(now, i),
-                    p: self.chance(now, i, reach[i]),
+                    p: self.chance(now, i),
                     weight: self.weight(i),
                 }
             })
@@ -552,9 +526,8 @@ impl Planner {
         // load of it
         let dt = self.planned_at.map_or(0.0, |at| (now - at).max(0.0));
         self.planned_at = Some(now);
-        let reach = self.reach(now);
-        for (i, &t) in reach.iter().enumerate() {
-            let (chance, load) = (self.chance(now, i, t), self.load_s(i));
+        for i in 0..self.units.len() {
+            let (chance, load) = (self.chance(now, i), self.load_s(i));
             let u = &mut self.units[i];
             u.owed = if u.loaded || u.loading || u.off { 0.0 } else { u.owed + u.chance_then * dt.min(load) };
             u.chance_then = chance;
@@ -587,7 +560,6 @@ impl Planner {
     fn plan_pool(&mut self, now: f64, pool: usize, headroom: isize, out: &mut Plan) {
         let spare = self.cfg.spare;
         let mut views = self.pool_views(now, pool);
-        let reach = self.reach(now);
         let mine = |u: &Unit| u.cfg.pool == pool;
         let mut room = self.room(pool, headroom);
 
@@ -641,14 +613,13 @@ impl Planner {
         free(below, &mut self.units, &mut views, &mut room, out);
 
         // the rest: the most valuable first, when it beats the price and the rent of its memory
-        let rest = out.load.len();
         let mut candidates: Vec<usize> =
             (0..views.len()).filter(|&i| !views[i].loaded && !views[i].busy && !self.units[i].off && !self.units[i].broken).collect();
         candidates.sort_by(|&a, &b| loss(&views[b], spare).total_cmp(&loss(&views[a], spare)));
         for i in candidates {
             // what leaves for it must be worth less by the margin of the load times (spare), else units of one worth
             // take each other's place by the noise of their measured loads
-            let Some((gain, cost, victims)) = self.offer(now, &reach, &views, i, room) else { continue };
+            let Some((gain, cost, victims)) = self.offer(&views, i, room) else { continue };
             let cost = cost * spare;
             if gain <= 0.0 {
                 continue;
@@ -662,8 +633,6 @@ impl Planner {
                 start(i, &mut self.units, &mut views, &mut room, out);
             }
         }
-        // the loader takes them in this order: the one due first goes first
-        out.load[rest..].sort_by(|&a, &b| views[a].due_s.unwrap_or(f64::INFINITY).total_cmp(&views[b].due_s.unwrap_or(f64::INFINITY)));
     }
 
     /// The first moment after `now` a unit not in memory becomes worth loading: a known use's start, or the pause at
@@ -672,7 +641,6 @@ impl Planner {
         let spare = self.cfg.spare;
         let views = &self.pool_views(now, pool);
         let room = self.room(pool, headroom);
-        let reach = self.reach(now);
         let mut wake: Option<f64> = None;
         let mut at = |t: f64| {
             if t > now && t.is_finite() {
@@ -687,7 +655,7 @@ impl Planner {
             if let Some(next) = u.next_at {
                 at(next - views[i].lead() * spare);
             }
-            let Some((gain, cost, victims)) = self.offer(now, &reach, views, i, room) else { continue };
+            let Some((gain, cost, victims)) = self.offer(views, i, room) else { continue };
             let due = self.due(views, i, &victims);
             if due > 0.0 && views[i].p > 0.0 {
                 at(now + due / views[i].p);
@@ -699,13 +667,13 @@ impl Planner {
             }
             let p = ((cost * spare + self.rent(i)) / load + self.cfg.load_cost + self.contention() / 2.0) / stands;
             if let Some((last, _)) = u.last {
-                if let Some(s) = u.gaps.first_above(now - last, reach[i], p) {
+                if let Some(s) = u.gaps.first_above(now - last, load, p) {
                     at(last + s);
                 }
             }
             for (&kind, s) in &u.signals {
                 if let Some(open) = s.open {
-                    if let Some(d) = s.delays.first_above(now - open, reach[i] * self.margin(kind), p) {
+                    if let Some(d) = s.delays.first_above(now - open, load * self.margin(kind), p) {
                         at(open + d);
                     }
                 }
