@@ -19,6 +19,9 @@ pub struct View {
     pub busy: bool,
     /// a use known from the graph, s from now
     pub next_s: Option<f64>,
+    /// when no use is known: the use a signal still open gives it, s from now. It only orders units that lose the
+    /// same by leaving
+    pub due_s: Option<f64>,
     /// P(used within load_s), 1 for a cold first unit
     pub p: f64,
     /// what a wait for this unit weighs: 1, 1 + its misses for a unit that was missed after the plan sent it away
@@ -42,13 +45,13 @@ pub fn loss(v: &View, spare: f64) -> f64 {
 }
 
 /// The units to free, in order, for `need` bytes, None if all that may leave is not enough. They are taken by the
-/// lowest loss per byte; then one the others make needless stays, the costliest first; and a single unit that is
+/// lowest loss per byte, of those that lose the same the one due last (the one just used, not the one about to be); then one the others make needless stays, the costliest first; and a single unit that is
 /// enough alone leaves instead when it loses less than they do in all.
 pub fn evict(views: &[View], need: usize, spare: f64) -> Option<Vec<usize>> {
     let mut order: Vec<usize> = (0..views.len()).filter(|&i| views[i].loaded && !views[i].busy).collect();
     let cost = |i: usize| loss(&views[i], spare);
     let per_byte = |i: usize| cost(i) / views[i].bytes.max(1) as f64;
-    let far = |i: usize| views[i].next_s.unwrap_or(f64::INFINITY);
+    let far = |i: usize| views[i].next_s.or(views[i].due_s).unwrap_or(f64::INFINITY);
     order.sort_by(|&a, &b| per_byte(a).total_cmp(&per_byte(b)).then(far(b).total_cmp(&far(a))));
     let (mut freed, mut out) = (0usize, Vec::new());
     for &i in &order {

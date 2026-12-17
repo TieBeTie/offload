@@ -759,3 +759,40 @@ fn a_load_ahead_is_charged_what_it_makes_needed_loads_wait() {
     p.signal(180.0, 7);
     assert!(plan(&mut p, 180.0, BIG).load.is_empty(), "a busy loader: a chance of 1/4 is below the bar of 1/2");
 }
+
+/// 2026-12-17, blocks under a budget: an image request stood waiting for its blocks longer than it computed. The
+/// same blocks were late in every request: loaded ahead, then sent away in the middle of the request for the block
+/// in use, then loaded again at their own use. A block already used and a block about to be used both have no chance
+/// within their load, so both lose nothing by leaving, and the tie fell by the order of the units. Of units that
+/// lose the same, the one due last leaves: the one just used.
+#[test]
+fn of_units_that_lose_the_same_the_one_due_last_leaves() {
+    // the order of use is unit 2, unit 1, unit 0; room for two
+    let mut p = Planner::new(PlanCfg { default_load_s: 0.01, ..cfg() }, vec![unit(), unit(), unit()]).unwrap();
+    let step = |p: &mut Planner, now: f64| {
+        let held: isize = (0..3).filter(|&u| p.is_loaded(u)).count() as isize * 100;
+        let made = plan(p, now, 200 - held);
+        for &u in &made.unload {
+            p.unloaded(u);
+        }
+        for &u in &made.load {
+            p.loaded(u, 0.01);
+        }
+        made
+    };
+    for k in 0..16u64 {
+        let t = 20.0 * k as f64;
+        p.signal(t, 7);
+        for (n, (unit, after)) in [(2, 1.0), (1, 1.2), (0, 1.4)].into_iter().enumerate() {
+            p.want(t + after, unit, 3 * k + n as u64);
+            step(&mut p, t + after);
+        }
+    }
+    // the last request left unit 0, used last, in memory, and one of the others. By the start of the next one the two
+    // due first are there: unit 0, due last, gave its place
+    p.signal(320.0, 7);
+    for t in [320.5, 320.9, 320.95, 320.99] {
+        step(&mut p, t);
+    }
+    assert!(p.is_loaded(2) && p.is_loaded(1), "{:?}", (0..3).map(|u| p.is_loaded(u)).collect::<Vec<_>>());
+}

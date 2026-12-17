@@ -6,7 +6,7 @@ use predictive_offloading::policy::{evict, loss, price, View};
 const SPARE: f64 = 1.5;
 
 fn v(bytes: usize, load_s: f64, p: f64) -> View {
-    View { bytes, load_s, loaded: true, busy: false, next_s: None, p, weight: 1.0 }
+    View { bytes, load_s, loaded: true, busy: false, next_s: None, due_s: None, p, weight: 1.0 }
 }
 
 #[test]
@@ -79,4 +79,16 @@ fn a_unit_the_others_make_needless_stays() {
 fn of_two_single_units_that_are_enough_the_one_with_the_lower_loss_leaves() {
     let views = [v(500, 1.0, 0.9), v(300, 1.0, 0.2), v(300, 1.0, 0.5)];
     assert_eq!(evict(&views, 250, SPARE), Some(vec![1]));
+}
+
+/// Two units that lose nothing by leaving, one just used and one about to be: the one due last leaves, whatever
+/// their order.
+#[test]
+fn of_units_that_lose_the_same_the_one_due_last_leaves() {
+    let soon = View { due_s: Some(0.2), ..v(100, 1.0, 0.0) };
+    let just_used = View { due_s: Some(9.0), ..v(100, 1.0, 0.0) };
+    assert_eq!(evict(&[soon, just_used], 100, 1.5), Some(vec![1]));
+    assert_eq!(evict(&[just_used, soon], 100, 1.5), Some(vec![0]));
+    let unknown = v(100, 1.0, 0.0);
+    assert_eq!(evict(&[soon, unknown], 100, 1.5), Some(vec![1]), "no signal tells of it: it is due last");
 }

@@ -436,6 +436,17 @@ impl Planner {
         }
     }
 
+    /// When the unit is due by what it has learned, s from `now`: the soonest that a signal still open gives it, the
+    /// median of the delays it has not yet outlived. None: no signal tells.
+    fn due_in(&self, now: f64, i: usize) -> Option<f64> {
+        self.units[i]
+            .signals
+            .values()
+            .filter(|s| s.delays.warm())
+            .filter_map(|s| s.delays.median_after(now - s.open?))
+            .reduce(f64::min)
+    }
+
     /// How much more wait must be expected for unit `i` before `victims` leave for it, s (0 or less: they may). An
     /// idle unit is rented by the wait of the one outside and bought back by its reload: it
     /// stays until that wait adds up to its reload, less by the trust in the forecast, 1 − the chance. A known or a
@@ -499,6 +510,7 @@ impl Planner {
                     loaded: u.loaded,
                     busy: u.busy || u.loading,
                     next_s: u.next_at.map(|at| at - now),
+                    due_s: self.due_in(now, i),
                     p: self.chance(now, i),
                     weight: self.weight(i),
                 }
