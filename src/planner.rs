@@ -150,6 +150,9 @@ struct Unit {
     /// when its load in flight was begun, and when a use first asked for it while it was not in memory
     began: Option<f64>,
     needed: Option<f64>,
+    /// its load in flight was begun ahead of any use, and a unit that was needed arrived while it ran
+    ahead: bool,
+    stood_in_the_way: bool,
     /// each load and how late it came to its use, together: the unit is begun the largest of the last ones ahead
     leads: Series,
     /// uses that found it gone after the plan sent it away: its loss weighs 1 + misses, the multiplier of the
@@ -166,6 +169,8 @@ pub struct Planner {
     units: Vec<Unit>,
     /// the last plan's time
     planned_at: Option<f64>,
+    /// of the last loads ahead, 1 for each that a needed unit arrived during
+    contended: Series,
 }
 
 impl Planner {
@@ -189,13 +194,16 @@ impl Planner {
                 broken: false,
                 began: None,
                 needed: None,
+                ahead: false,
+                stood_in_the_way: false,
                 leads: Series::new(cfg.load_window, Estimate::Max),
                 misses: 0,
                 owed: 0.0,
                 chance_then: 0.0,
             })
             .collect();
-        Ok(Self { cfg, units, planned_at: None })
+        let contended = Series::new(cfg.load_window, Estimate::Mean);
+        Ok(Self { cfg, units, planned_at: None, contended })
     }
 
     /// A use at `now` by batch `batch`: the pieces of one batch (a phrase, a pass of blocks) are one use, the gap runs
@@ -243,6 +251,11 @@ impl Planner {
             u.needed.get_or_insert(now);
         }
         (u.off, u.broken) = (false, false);
+        if !self.units[unit].loaded {
+            for (i, other) in self.units.iter_mut().enumerate() {
+                other.stood_in_the_way |= i != unit && other.loading && other.ahead;
+            }
+        }
     }
 
     /// Switched off: the unit leaves as soon as it is not in use and is not preloaded until it is wanted again.
@@ -287,6 +300,10 @@ impl Planner {
             _ => 0.0,
         };
         u.leads.observe(took_s + late);
+        if std::mem::take(&mut u.ahead) {
+            let stood = std::mem::take(&mut u.stood_in_the_way);
+            self.contended.observe(if stood { 1.0 } else { 0.0 });
+        }
     }
 
     pub fn failed(&mut self, unit: usize) {
@@ -310,6 +327,12 @@ impl Planner {
 
     pub fn load_s(&self, unit: usize) -> f64 {
         self.units[unit].loads.estimate().unwrap_or(self.cfg.default_load_s)
+    }
+
+    /// q: the share of the last loads ahead during which a unit that was needed arrived, 0 before any. A load
+    /// ahead is charged q / 2 of its time (proofs/LoadAhead.lean).
+    pub fn contention(&self) -> f64 {
+        self.contended.estimate().unwrap_or(0.0)
     }
 
     /// How far ahead of its use the unit is begun, s: its load and how late it came, the largest of the last loads.
@@ -539,6 +562,7 @@ impl Planner {
         };
         let start = |i: usize, units: &mut Vec<Unit>, views: &mut Vec<View>, room: &mut isize, out: &mut Plan| {
             units[i].loading = true;
+            units[i].ahead = !units[i].wanted;
             units[i].began = Some(now);
             views[i].busy = true;
             *room -= units[i].cfg.bytes as isize;
@@ -588,7 +612,7 @@ impl Planner {
             if gain <= 0.0 {
                 continue;
             }
-            let charge = self.cfg.load_cost * views[i].load_s;
+            let charge = (self.cfg.load_cost + self.contention() / 2.0) * views[i].load_s;
             if self.due(&views, i, &victims) > 0.0 {
                 continue;
             }
@@ -629,7 +653,7 @@ impl Planner {
             if stands.is_nan() || stands <= 0.0 {
                 continue;
             }
-            let p = ((cost * spare + self.rent(i)) / load + self.cfg.load_cost) / stands;
+            let p = ((cost * spare + self.rent(i)) / load + self.cfg.load_cost + self.contention() / 2.0) / stands;
             if let Some((last, _)) = u.last {
                 if let Some(s) = u.gaps.first_above(now - last, load, p) {
                     at(last + s);

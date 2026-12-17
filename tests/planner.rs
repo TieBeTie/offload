@@ -725,3 +725,37 @@ fn how_late_a_unit_came_is_how_much_earlier_it_is_begun() {
     let text = serde_json::to_string(&p.history()).unwrap();
     assert!(text.contains("leads"), "the next run begins with it");
 }
+
+/// 2026-12-17, blocks under a budget: with a history nine loads of ten left unused, begun at a chance of 0.07, and
+/// the blocks a request needed stood behind them in the loader's queue. A load ahead takes the loader from a load
+/// that is needed with the chance q that one arrives while it runs, for half its time on average
+/// (proofs/LoadAhead.lean): it pays when P · T > q · t / 2. q is measured: an idle loader loads at any chance, a
+/// busy one at a chance above 1/2.
+#[test]
+fn a_load_ahead_is_charged_what_it_makes_needed_loads_wait() {
+    // unit 0: its signal is followed by a use one time in four. Unit 1 is the one a request needs
+    let mut p = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    for (i, t) in (0..16).map(|i| i as f64 * 10.0).enumerate() {
+        p.signal(t, 7);
+        if i % 4 == 0 {
+            p.want(t + 0.3, 0, i as u64);
+            if i == 0 {
+                plan(&mut p, t + 0.3, BIG);
+                p.loaded(0, 1.0);
+            }
+        }
+    }
+    p.unloaded(0);
+    assert_eq!(p.contention(), 0.0, "no load ahead has made a needed one wait");
+    p.signal(170.0, 7);
+    assert_eq!(plan(&mut p, 170.0, BIG).load, vec![0], "an idle loader: a chance of 1/4 is worth a load");
+    // while it loads, unit 1 is needed: the load ahead stood in its way
+    p.want(170.5, 1, 100);
+    p.loaded(0, 1.0);
+    assert_eq!(p.contention(), 1.0);
+    plan(&mut p, 171.0, BIG);
+    p.loaded(1, 1.0);
+    p.unloaded(0);
+    p.signal(180.0, 7);
+    assert!(plan(&mut p, 180.0, BIG).load.is_empty(), "a busy loader: a chance of 1/4 is below the bar of 1/2");
+}
