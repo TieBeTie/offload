@@ -31,7 +31,7 @@ Consider the computation as a graph whose nodes use resources.
 \underbrace{\mathcal R_i\subseteq\mathcal R}_{\text{resources of }v_i}
 ```
 
-Then the plan is simple, each resource starts loading one load time before its node.
+Then the plan is simple, each resource starts loading one load time before its node ([FlexGen, §4.2](https://arxiv.org/abs/2303.06865)) and the farthest next use leaves first ([Belady, 1966](https://doi.org/10.1147/sj.52.0078)).
 
 ```math
 t_{\rm start}(r)=t_{\rm use}(r)-\Delta t_{\rm load}(r),\qquad
@@ -53,14 +53,14 @@ So the library counts, for each resource, the gaps between its uses.
 P(r)=\frac{\sum_{s\lt g_i\le s+\Delta t_{\rm load}(r)}\omega_i}{\sum_{g_i\gt s}\omega_i+1}
 ```
 
-| Factor | Meaning |
-| :--- | :--- |
-| $`g_i`$ | a gap between two uses of $`r`$ seen before |
-| $`s`$ | the time since its last use |
-| numerator | the gaps that would end while $`r`$ is loading, so loading now is just in time |
-| denominator | the gaps that can still happen, longer than $`s`$ |
-| $`+1`$ | the next gap, not seen yet, so with little history the chance stays below certainty |
-| $`\omega_i`$ | the weight of a gap, 1 for the newest and halving with age, so the estimate follows the load |
+| Factor | Meaning | Source |
+| :--- | :--- | :--- |
+| $`g_i`$ | a gap between two uses of $`r`$ seen before | |
+| $`s`$ | the time since its last use, the gaps shorter than it are already ruled out | [survival function](https://en.wikipedia.org/wiki/Survival_function) |
+| numerator | the gaps that would end while $`r`$ is loading, so loading now is just in time | |
+| denominator | the gaps that can still happen, longer than $`s`$ | |
+| $`+1`$ | the next gap, not seen yet, so with little history the chance stays below certainty | [rule of succession](https://en.wikipedia.org/wiki/Rule_of_succession) |
+| $`\omega_i`$ | the weight of a gap, 1 for the newest and halving with age, so the estimate follows the load | [exponential smoothing](https://en.wikipedia.org/wiki/Exponential_smoothing) |
 
 ## The graph is learned
 
@@ -83,6 +83,13 @@ Consider a resource that is absent when it is used. The use waits for its load.
 \underbrace{\Delta t_{\rm load}(r)}_{\text{wait if absent}}\cdot
 \underbrace{\bigl(1+\mathrm{miss}(r)\bigr)}_{\text{trust lost}}
 ```
+
+| Factor | Meaning | Source |
+| :--- | :--- | :--- |
+| $`P(r)`$ | the chance above, the larger of its own and of every open signal | |
+| $`\Delta t_{\rm load}(r)`$ | what the use waits if $`r`$ is absent, measured at each load | [FlexGen, §4.2](https://arxiv.org/abs/2303.06865) |
+| $`1+\mathrm{miss}(r)`$ | the multiplier of the constraint "no miss", raised by one at each miss | [Lagrange multiplier](https://en.wikipedia.org/wiki/Lagrange_multiplier) |
+| $`L(r)/B(r)`$ | eviction by the least loss per byte, not by the oldest use | [GreedyDual-Size, Cao and Irani, 1997](https://www.usenix.org/legacy/publications/library/proceedings/usits97/cao.html) |
 
 A miss is a use that found $`r`$ evicted. A resource nothing announces in time collects misses and then stays in memory, so the first block of a network needs no rule of its own.
 
