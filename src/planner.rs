@@ -114,6 +114,10 @@ pub struct UnitHistory {
     /// the delays after each signal, by its kind
     pub signals: Vec<(u32, Vec<Option<f64>>)>,
     pub slack: Vec<f64>,
+    /// the uses that found it gone after the plan sent it away: a unit nothing announces in time is known by them,
+    /// and the next run keeps it from its start
+    #[serde(default)]
+    pub misses: u32,
 }
 
 /// What a run has learned, unit by unit in the order the planner was given them: taken at the end of a run
@@ -369,7 +373,7 @@ impl Planner {
             .map(|u| {
                 let mut signals: Vec<_> = u.signals.iter().map(|(&kind, s)| (kind, seen(&s.delays))).collect();
                 signals.sort_by_key(|s| s.0);
-                UnitHistory { loads: u.loads.values().collect(), gaps: seen(&u.gaps), signals, slack: u.slack.values().collect() }
+                UnitHistory { loads: u.loads.values().collect(), gaps: seen(&u.gaps), signals, slack: u.slack.values().collect(), misses: u.misses }
             })
             .collect();
         History { units }
@@ -385,6 +389,7 @@ impl Planner {
         for (u, h) in self.units.iter_mut().zip(&history.units) {
             h.loads.iter().for_each(|&x| u.loads.observe(x));
             h.slack.iter().for_each(|&x| u.slack.observe(x));
+            u.misses += h.misses;
             h.gaps.iter().for_each(|g| u.gaps.observe(g.unwrap_or(f64::INFINITY)));
             for (kind, delays) in &h.signals {
                 let s = u.signals.entry(*kind).or_insert_with(|| Signal { delays: Gaps::new(gaps), open: None });

@@ -656,3 +656,29 @@ fn a_run_begins_with_what_the_last_one_learned() {
     let mut other = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
     assert!(other.learn(&history).is_err(), "the history of one unit is not that of two");
 }
+
+/// 2026-12-17: a unit no signal announces in time is found by its misses and then kept. The misses were not in the
+/// history, so every run paid for them again before it kept the unit.
+#[test]
+fn the_misses_of_a_run_weigh_in_the_next_one() {
+    let mut first = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    first.want(0.0, 0, 0);
+    first.want(0.0, 1, 0);
+    plan(&mut first, 0.0, BIG);
+    first.loaded(0, 1.0);
+    first.loaded(1, 1.0);
+    assert_eq!(plan(&mut first, 1.0, -1).unload, vec![0]);
+    first.want(2.0, 0, 1);
+    assert_eq!(first.misses(0), 1);
+    let text = serde_json::to_string(&first.history()).unwrap();
+
+    let mut next = Planner::new(cfg(), vec![unit(), unit()]).unwrap();
+    next.learn(&serde_json::from_str(&text).unwrap()).unwrap();
+    assert_eq!((next.misses(0), next.misses(1)), (1, 0));
+    next.want(0.0, 0, 0);
+    next.want(0.0, 1, 0);
+    plan(&mut next, 0.0, BIG);
+    next.loaded(0, 1.0);
+    next.loaded(1, 1.0);
+    assert_eq!(plan(&mut next, 1.0, -1).unload, vec![1], "the unit the last run missed stays from the start");
+}
