@@ -9,6 +9,7 @@ A module is one unit, or with `block_bytes` its blocks are: a module larger than
 children, and theirs, down to blocks no larger than it. The planner does not know what a model is. Its weights wait in pinned host memory; a load copies them to the card on a stream of its own,
 on the library's loader thread, and an unload only drops the card's copy: nothing travels back.
 """
+import json
 import contextlib
 import os
 
@@ -71,10 +72,11 @@ class Managed:
         pauses, the delays after signals) for the next one: read here if it is there, written by `close`. It is of
         these modules in this order. `block_bytes`: a module larger than this is managed as its blocks, each a unit named
         `module/child/...`, so the budget may be smaller than the module."""
-        self.history = history
+        self.history, known = history, 0
         if history is not None and os.path.exists(history):
             with open(history, encoding="utf-8") as f:
                 cfg["history"] = f.read()
+            known = json.loads(cfg["history"]).get("beside", 0)
         if hasattr(modules, "components"):  # a Diffusers pipeline
             modules = {k: v for k, v in modules.components.items() if isinstance(v, torch.nn.Module)}
         whole = modules
@@ -90,10 +92,11 @@ class Managed:
                 t.data = h
         self.stream = torch.cuda.Stream(self.device) if self.device.type == "cuda" else None
         # the weights on the card now, and the most the computation was seen to take beside them: out of the budget
-        self.sizes, self.on_card, self.beside = sizes, 0, 0
+        self.sizes, self.on_card, self.beside = sizes, 0, known
         if max(sizes) > vram_budget:
             raise ValueError(f"the largest module takes {max(sizes)} bytes, the budget is {vram_budget}")
         self.core = predictive_offloading_core.Offload([(s, 0) for s in sizes], [vram_budget], self._load, self._unload, **cfg)
+        self.core.other(0, self.beside)  # what the last run saw the computation take: known before the first use
         self.notifier = self.core.notifier()
         self.hooked = [m for n, m in zip(self.names, self.modules) if n not in held]
         for unit, module in enumerate(self.modules):
@@ -170,7 +173,7 @@ class Managed:
         learned = self.core.close()
         if self.history is not None and learned is not None:
             with open(self.history, "w", encoding="utf-8") as f:
-                f.write(learned)
+                f.write(json.dumps(dict(json.loads(learned), beside=self.beside)))
         for module in self.hooked:
             remove_hook_from_module(module)
         for unit in range(len(self.modules)):

@@ -147,6 +147,20 @@ class Torch(unittest.TestCase):
             with open(path) as f:
                 self.assertEqual(len(json.load(f)["units"][0]["loads"]), run, "each run adds its load to the last one's")
 
+    def test_what_the_computation_took_is_known_at_the_start_of_the_next_run(self):
+        """2026-12-17: the first image of a run raised the peak above the budget, the planner had not seen its
+        activations yet. They are measured in one run and kept in the history for the next."""
+        path = os.path.join(tempfile.mkdtemp(), "history.json")
+        a = linear(1)
+        with predictive_offloading.manage({"a": a}, 10 * size(a), history=path) as m:
+            big = torch.empty(8 << 20, dtype=torch.uint8, device="cuda")  # what a computation holds at a use
+            a(torch.randn(4, 1024, dtype=torch.half, device="cuda"))
+            took = m.beside
+            del big
+        self.assertGreaterEqual(took, 8 << 20)
+        with predictive_offloading.manage({"a": linear(1)}, 10 * size(a), history=path) as m:
+            self.assertEqual(m.beside, took, "known before the first use")
+
     def test_a_module_larger_than_the_budget_is_refused(self):
         with self.assertRaises(ValueError):
             predictive_offloading.manage({"a": linear(0)}, vram_budget=1024)
