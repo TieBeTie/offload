@@ -426,13 +426,14 @@ impl Planner {
         if (u32::MAX - kind) as usize >= self.units.len() { self.cfg.spare } else { 1.0 }
     }
 
-    /// P(used within its load time) at `now`; after a signal the caller sent, within its load time · spare.
+    /// P(used within the load it is trusted with) at `now`; after a signal the caller sent, within that · spare. The
+    /// load is longer by each miss, so a unit that came late is announced by an earlier use than the one before it.
     fn chance(&self, now: f64, i: usize) -> f64 {
         let u = &self.units[i];
         if self.cold(i) {
             return 1.0;
         }
-        let t = self.load_s(i);
+        let t = self.load_s(i) * self.weight(i);
         let own = u.last.map_or(0.0, |(at, _)| u.gaps.within(now - at, t));
         u.signals.iter().filter_map(|(&kind, s)| s.open.map(|at| s.delays.within(now - at, t * self.margin(kind)))).fold(own, f64::max)
     }
@@ -585,7 +586,7 @@ impl Planner {
             if u.cfg.pool != pool || u.loaded || u.loading || u.off || u.broken {
                 continue;
             }
-            let load = views[i].load_s;
+            let load = views[i].lead();
             if let Some(next) = u.next_at {
                 at(next - views[i].lead() * spare);
             }
