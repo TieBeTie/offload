@@ -53,7 +53,7 @@ impl PyOffload {
     /// `units`: (bytes, pool) of each; `budgets`: bytes of each pool; `load(unit)`, `unload(unit)`; `history`: what
     /// `close` of an earlier run returned, to begin with what it learned.
     #[new]
-    #[pyo3(signature = (units, budgets, load, unload, *, default_load_s=0.5, spare=1.5, window=16, warm_after=3, loaders=1, stay=0.0, history=None))]
+    #[pyo3(signature = (units, budgets, load, unload, *, default_load_s=0.5, spare=1.5, window=16, warm_after=3, loaders=1, stay=0.0, load_cost=0.0, history=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         units: Vec<(usize, usize)>,
@@ -66,6 +66,7 @@ impl PyOffload {
         warm_after: usize,
         loaders: usize,
         stay: f64,
+        load_cost: f64,
         history: Option<&str>,
     ) -> PyResult<Self> {
         let history: Option<History> =
@@ -82,7 +83,7 @@ impl PyOffload {
                 default_load_s,
                 spare,
                 rent_s_per_gib: vec![],
-                load_cost: 0.0,
+                load_cost,
                 stay,
             },
             ring: 1024,
