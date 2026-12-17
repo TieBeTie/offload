@@ -2,7 +2,7 @@
 
 # predictive-offloading
 
-In general, can the next use of a network be predicted well enough to load it in advance?
+In general, can the next use of **any** neural network be **predicted** well enough to load it in advance?
 
 On three models, yes. Against Diffusers model offload at about the same peak video memory they answer
 
@@ -25,7 +25,7 @@ Choose a plan of loads and evictions that makes the uses wait as little as possi
 \mathrm{active}(r)\Rightarrow\text{we do not evict}.
 ```
 
-The order of the uses is not known in advance, so the library predicts the next use from the history.
+The order of the uses is not known in advance, so the library **predicts** the next use **from the history**.
 
 ## Why heuristics?
 
@@ -63,7 +63,7 @@ Now consider the history of the uses of a resource.
 \underbrace{P(r)=\frac{\sum_{s\lt g_i\le s+\Delta t_{\rm load}(r)}\omega_i}{\sum_{g_i\gt s}\omega_i+1}}_{\text{chance of a use while }r\text{ would be loading}}.
 ```
 
-The delays from a signal (start of speech) to a use are gaps too, so the library learns which resources follow it.
+The delays from a **custom signal** (start of speech) to a use are gaps too, so the library **learns** which resources follow it.
 
 Now consider what is lost when a resource is absent.
 
@@ -78,10 +78,10 @@ Here $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted.
 
 | <span class="wan-offload-methods">Method / source</span> | Context → computation | Idea |
 | :--- | :--- | :--- |
-| **Forecast**<br>[chance.rs](src/chance.rs) | $`\displaystyle\begin{aligned}&\text{Consider the gaps }g_i\text{ and the load }\Delta t_{\rm load}(r).\\&\underbrace{\text{hold for a set time}}_{\text{was}}\ \mapsto\ \underbrace{P(r)}_{\text{now}}\end{aligned}`$ | No constant says how long a network stays. The history of its uses does. |
+| **Forecast**<br>[chance.rs](src/chance.rs) | $`\displaystyle\begin{aligned}&\text{Consider the gaps }g_i\text{ and the load }\Delta t_{\rm load}(r).\\&\underbrace{\text{hold for a set time}}_{\text{was}}\ \mapsto\ \underbrace{P(r)}_{\text{now}}\end{aligned}`$ | **No constant** says how long a network stays. The history of its uses does. |
 | **Preload**<br>[planner.rs](src/planner.rs) | $`\displaystyle L(r)\gt \mathrm{price}\bigl(B(r)\bigr)\ \Rightarrow\ \mathrm{acquire}(r)`$ | The price is the loss of what would have to leave. Memory with room costs nothing. |
 | **Eviction**<br>[policy.rs](src/policy.rs) | $`\displaystyle\mathrm{evict}=\arg\min_{E:\ \sum_{r\in E}B(r)\ge\mathrm{need}}\ \sum_{r\in E}L(r)`$ | Taken by the least $`L(r)/B(r)`$, then what the others make needless stays. Among equals the farthest next use leaves first. |
-| **Order**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{use}(r)\ \mapsto\ \mathrm{signal\ to\ every}\ r'\ne r`$ | The delay from the use of one resource to the use of another is learned as any signal's. |
+| **Order**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{use}(r)\ \mapsto\ \mathrm{signal\ to\ every}\ r'\ne r`$ | The delay from the use of one resource to the use of another is **learned** as any signal's. |
 | **Miss**<br>[planner.rs](src/planner.rs) | $`\displaystyle\mathrm{miss}(r)\mapsto\mathrm{miss}(r)+1`$ | A miss must not repeat, so the resource leaves later and is loaded earlier. |
 | **Copy**<br>[cuda.rs](src/cuda.rs) | $`\displaystyle\underbrace{\text{pinned RAM}}_{\text{copy stream}}\xrightarrow{\text{event}}\underbrace{\mathrm{VRAM}}_{\text{compute stream waits}}`$ | The host never blocks on a copy. Feature `cuda`. |
 
@@ -89,8 +89,8 @@ Here $`\mathrm{miss}(r)`$ counts the uses that found $`r`$ evicted.
 
 | <span class="wan-offload-methods">Method / source</span> | Context → computation | Difference |
 | :--- | :--- | :--- |
-| [Diffusers: group offloading](https://huggingface.co/docs/diffusers/optimization/memory#group-offloading) | Consider the blocks of one diffusion model. A group of a set size is loaded before its computation. | The size is set by hand, for one model. Here from measurements, for several. |
-| [Strata](https://github.com/Niko1221/Strata) | Consider the experts of a MoE model. The most used stay on the GPU, the CPU computes the rest. | An application for MoE LLMs. Here a library that does not know what a resource is. |
+| [Diffusers: group offloading](https://huggingface.co/docs/diffusers/optimization/memory#group-offloading) | Consider the blocks of one diffusion model. A group of a set size is loaded before its computation. | The size is **set by hand**, for one model. Here **from measurements**, for **any** number of them. |
+| [Strata](https://github.com/Niko1221/Strata) | Consider the experts of a MoE model. The most used stay on the GPU, the CPU computes the rest. | An application for MoE LLMs. Here a library that **does not know** what a resource is. |
 
 Strata was not measured.
 
