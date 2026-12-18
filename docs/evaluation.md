@@ -109,14 +109,19 @@ Written before the runs.
 2. A rule is ahead of another at a budget when its median wait is lower by more than the larger of the two floors and its
    wasted memory time is not higher by more than the floor.
 3. A difference inside the floor is written as not told apart.
-4. A row where the library loses stays in the table.
+4. The order of requests is seeded, so request $i$ is the same in every run and two rules are compared in pairs. The 95%
+   interval of a difference comes from 10,000 bootstrap resamples of requests. The text says significantly or not
+   significant and nothing in between.
+5. The constants of the library were chosen on the order with seed 0. The comparison of rules runs on an order with
+   another seed that no run has used before, so that the result is not a fit to the requests it is shown on.
+6. A row where the library loses stays in the table.
 
 ## Order of work
 
 | Step | State |
 | :--- | :--- |
 | Five rounds of the rows that exist, Diffusers and the library at five budgets | running, 2026-12-18 |
-| Wait over all requests, cold share and normalized wasted memory time in the output of the benchmark | not done |
+| Wait over all requests, cold share and normalized wasted memory time in the output of the benchmark, a seed for the order | not done |
 | HIST and Greedy-Dual as rules, with tests | not done |
 | Five rounds of three rules at three budgets on blocks, 1.1, 1.7 and 2.4 GiB | not done |
 | The best schedule computed from the traces of those runs | not done |
